@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/require.sh"
 DATA="$(mktemp -d)"
 PORT="${ARVEIL_P3_PORT:-18480}"
 RELAY="$ROOT/relay/bin/arveil-relay"
@@ -177,15 +178,13 @@ approve_code "$DATA/alice" "$BOOTSTRAP" "$CODE2" "$DATA/alice.approve2" same || 
 expect_fail "$DATA/bob.approve2" "$CLI" device pair-approve --data-dir "$DATA/bob" "$BOOTSTRAP" "$CODE2" < /dev/null || fail "a second device took over a pairing already answered"
 grep -q "Someone else already answered this code" "$DATA/bob.approve2" || fail "unexpected refusal: $(cat "$DATA/bob.approve2")"
 wait "$PAIR2_PID" || fail "the second pairing did not finish"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "rendezvous inventory"; then
   sqlite3 "$DATA/relay/realm.db" 'SELECT slot, hex(data) FROM rendezvous_slots' > "$DATA/slots"
   [ -s "$DATA/slots" ] || fail "no rendezvous rows to inspect"
   for word in "arveil" "$SAS_NEW"; do
     grep -qa "$word" "$DATA/slots" && fail "'$word' is readable in a rendezvous slot"
   done
   echo "rendezvous slots hold ciphertext only"
-else
-  echo "sqlite3 not installed: rendezvous inventory skipped"
 fi
 stop_relay
 start_relay -pair-ttl 2s
@@ -326,7 +325,7 @@ grep -q "hint removed" "$DATA/alice.notifyclear" || fail "the hint was not remov
 "$CLI" chat send --data-dir "$DATA/bob" "$BOOTSTRAP2" "cuarto" > /dev/null
 sleep 1
 [ "$(wc -l < "$DATA/hints.log")" = "$LINES" ] || fail "a hint was sent after the endpoint was removed"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "removed push endpoint"; then
   [ "$(sqlite3 "$DATA/relay/realm.db" 'SELECT COUNT(*) FROM notify_hints')" = 0 ] || fail "the realm still stores an endpoint"
 fi
 
@@ -342,12 +341,12 @@ grep -q "^watch: activity 2$" "$DATA/alice.watch" && fail "a notice arrived with
 "$CLI" chat send --data-dir "$DATA/bob" "$BOOTSTRAP2" "quinto" > /dev/null
 wait_for "$DATA/alice.watch" "^watch: activity 2$"
 wait "$WATCH_PID" || fail "the watch session failed: $(cat "$DATA/alice.watch")"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "stored watch key"; then
   [ "$(sqlite3 "$DATA/relay/realm.db" 'SELECT COUNT(*) FROM watch_keys')" = 1 ] || fail "the watch key was not stored"
 fi
 "$CLI" watch clear --data-dir "$DATA/alice" "$BOOTSTRAP2" | tee "$DATA/alice.watchclear"
 grep -q "key removed" "$DATA/alice.watchclear" || fail "the watch key was not removed"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "removed watch key"; then
   [ "$(sqlite3 "$DATA/relay/realm.db" 'SELECT COUNT(*) FROM watch_keys')" = 0 ] || fail "the realm still stores a watch key"
 fi
 "$CLI" chat sync --data-dir "$DATA/alice" "$BOOTSTRAP2" > /dev/null
@@ -387,10 +386,13 @@ grep -q "(request: see" "$DATA/gina.list" || fail "a request was listed as a con
 REQUEST="$(sed -n 's/^request \([0-9a-f]*\) .*/\1/p' "$DATA/gina.requests" | head -1)"
 "$CLI" chat accept --data-dir "$DATA/gina" "${REQUEST:0:12}" | tee "$DATA/gina.accept"
 grep -q "accepted" "$DATA/gina.accept" || fail "accepting did not take"
-"$CLI" chat requests --data-dir "$DATA/gina" | grep -q "^requests: none" || fail "the accepted request is still waiting"
-"$CLI" contact list --data-dir "$DATA/gina" | grep -q "^contact $FRANK_ID \[not verified\] Frank" || fail "accepting did not save frank as a contact under his name"
+"$CLI" chat requests --data-dir "$DATA/gina" > "$DATA/gina.requests2"
+grep -q "^requests: none" "$DATA/gina.requests2" || fail "the accepted request is still waiting"
+"$CLI" contact list --data-dir "$DATA/gina" > "$DATA/gina.contacts"
+grep -q "^contact $FRANK_ID \[not verified\] Frank" "$DATA/gina.contacts" || fail "accepting did not save frank as a contact under his name"
 "$CLI" chat send --data-dir "$DATA/gina" "$BOOTSTRAP2" "hola Frank" > /dev/null
-"$CLI" chat sync --data-dir "$DATA/frank" "$BOOTSTRAP2" | grep -q "message: hola Frank" || fail "frank does not hear back"
+"$CLI" chat sync --data-dir "$DATA/frank" "$BOOTSTRAP2" > "$DATA/frank.sync"
+grep -q "message: hola Frank" "$DATA/frank.sync" || fail "frank does not hear back"
 
 step "ADR-012 contacts: one in-person scan verifies both sides and needs no answer"
 "$CLI" contact card --data-dir "$DATA/hana" --in-person > "$DATA/hana.code"
@@ -400,22 +402,27 @@ HANA_CODE="$(sed -n 's/^card: //p' "$DATA/hana.code")"
 grep -A2 "^contact $HANA_ID \[verified\]" "$DATA/frank.contacts" | grep -q "verified: in person" || fail "the scanning side did not verify in person: $(cat "$DATA/frank.contacts")"
 "$CLI" chat sync --data-dir "$DATA/hana" "$BOOTSTRAP2" > "$DATA/hana.sync"
 grep -q "verified in person: $FRANK_ID" "$DATA/hana.sync" || fail "the side that showed the code did not verify the scanner: $(cat "$DATA/hana.sync")"
-"$CLI" chat requests --data-dir "$DATA/hana" | grep -q "^requests: none" || fail "an in-person scan still asked for an answer"
-"$CLI" contact list --data-dir "$DATA/hana" | grep -A2 "^contact $FRANK_ID \[verified\]" | grep -q "verified: in person" || fail "hana does not list frank as verified in person"
+"$CLI" chat requests --data-dir "$DATA/hana" > "$DATA/hana.requests"
+grep -q "^requests: none" "$DATA/hana.requests" || fail "an in-person scan still asked for an answer"
+"$CLI" contact list --data-dir "$DATA/hana" > "$DATA/hana.contacts"
+grep -A2 "^contact $FRANK_ID \[verified\]" "$DATA/hana.contacts" | grep -q "verified: in person" || fail "hana does not list frank as verified in person"
 # The code works once: someone else opening it later is an ordinary request.
 "$CLI" contact open --data-dir "$DATA/gina" "$BOOTSTRAP2" "$HANA_CODE" > /dev/null
 "$CLI" chat sync --data-dir "$DATA/hana" "$BOOTSTRAP2" > /dev/null
-"$CLI" chat requests --data-dir "$DATA/hana" | grep -q "from $GINA_ID (did not use any of your links)" || fail "a spent in-person code was honoured again"
+"$CLI" chat requests --data-dir "$DATA/hana" > "$DATA/hana.requests2"
+grep -q "from $GINA_ID (did not use any of your links)" "$DATA/hana.requests2" || fail "a spent in-person code was honoured again"
 
 step "ADR-012 contacts: a stranger without a card is a request, and a declined one is dropped"
 "$CLI" chat start --data-dir "$DATA/ivan" "$BOOTSTRAP2" "$(route_of "$DATA/gina.enroll")" > /dev/null
 "$CLI" chat sync --data-dir "$DATA/gina" "$BOOTSTRAP2" > /dev/null
 IVAN_REQ="$(sed -n "s/^request \([0-9a-f]*\) from $(id_of ivan) (did not use any of your links).*/\1/p" <("$CLI" chat requests --data-dir "$DATA/gina"))"
 [ -n "$IVAN_REQ" ] || fail "a conversation from a stranger was joined without asking"
-"$CLI" chat decline --data-dir "$DATA/gina" "${IVAN_REQ:0:12}" | grep -q "declined" || fail "declining did not take"
+"$CLI" chat decline --data-dir "$DATA/gina" "${IVAN_REQ:0:12}" > "$DATA/gina.decline"
+grep -q "declined" "$DATA/gina.decline" || fail "declining did not take"
 "$CLI" chat send --data-dir "$DATA/ivan" "$BOOTSTRAP2" "¿hola?" > /dev/null
 "$CLI" chat sync --data-dir "$DATA/gina" "$BOOTSTRAP2" > "$DATA/gina.sync3"
 grep -q "message: ¿hola?" "$DATA/gina.sync3" && fail "a declined conversation still delivered a message"
-"$CLI" chat list --data-dir "$DATA/gina" | grep -q "$IVAN_REQ" && fail "a declined conversation is still listed"
+"$CLI" chat list --data-dir "$DATA/gina" > "$DATA/gina.list2"
+grep -q "$IVAN_REQ" "$DATA/gina.list2" && fail "a declined conversation is still listed"
 
 step "phase 3 ok"

@@ -21,6 +21,8 @@ make docs-build
 
 Run the acceptance script for the behavior you changed (`scripts/phase*.sh`),
 and `flutter analyze` / `flutter test` from `clients/flutter` for Dart changes.
+The scripts say which checks they skip when a tool such as `sqlite3` is missing;
+with `ARVEIL_REQUIRE_TOOLS=1`, as in CI, they fail instead.
 Keep dependency lockfiles and generated Rust/Dart bridge bindings committed.
 Regenerate bindings when changing their API; do not edit generated code by hand.
 In workflows, pin every action to a full commit SHA with its version as a

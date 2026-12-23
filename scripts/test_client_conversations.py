@@ -25,7 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="macos")
-    parser.add_argument("--scenario", choices=("conversations", "attachments", "devices", "archives", "pairing_recovery", "notifications", "invitations"), default="conversations")
+    parser.add_argument("--scenario", action="append", choices=("conversations", "attachments", "devices", "archives", "pairing_recovery", "notifications", "invitations"),
+                        help="may be repeated; conversations by default")
     args = parser.parse_args()
     flutter = shutil.which("flutter")
     adb = shutil.which("adb") if args.device != "macos" else None
@@ -33,6 +34,17 @@ def main():
         parser.error("Put the pinned Flutter SDK on PATH.")
     if args.device != "macos" and (not args.device.startswith("emulator-") or not args.device[9:].isdigit() or not adb):
         parser.error("Use macos or a disposable Android emulator with adb on PATH.")
+    try:
+        for scenario in args.scenario or ["conversations"]:
+            accept(scenario, args.device, flutter, adb)
+    finally:
+        # Once, at the end: the next scenario reuses the native build. The test
+        # connection data must not stay in local builds.
+        subprocess.run([flutter, "clean"], cwd=ROOT / "clients/flutter", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=True)
+
+
+def accept(scenario, device, flutter, adb):
+    """Run one scenario with a relay, realm and control service of its own."""
     with tempfile.TemporaryDirectory(prefix="arveil-chat-acceptance-") as temporary:
         directory = Path(temporary)
         binary, realm = directory / "relay", directory / "realm"
@@ -85,7 +97,7 @@ def main():
                         pass
 
                     def do_POST(self):
-                        if args.scenario == "notifications" and self.path in (f"/hint/{token}", f"/hint/{token}/rotated"):
+                        if scenario == "notifications" and self.path in (f"/hint/{token}", f"/hint/{token}/rotated"):
                             length = int(self.headers.get("Content-Length", "0"))
                             if length != len(b"arveil-hint/v1"):
                                 self.send_error(400)
@@ -100,7 +112,7 @@ def main():
                         if not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {token}"):
                             self.send_error(403)
                             return
-                        if args.scenario == "invitations" and self.path == "/owner":
+                        if scenario == "invitations" and self.path == "/owner":
                             # Test-only control of this disposable realm. No
                             # production API or real membership is modified.
                             try:
@@ -155,9 +167,9 @@ def main():
                 config.chmod(0o600)
                 if adb:
                     for number in (port, control_port):
-                        subprocess.run([adb, "-s", args.device, "reverse", f"tcp:{number}", f"tcp:{number}"], check=True, stdout=subprocess.DEVNULL)
+                        subprocess.run([adb, "-s", device, "reverse", f"tcp:{number}", f"tcp:{number}"], check=True, stdout=subprocess.DEVNULL)
                         reversed_ports.append(number)
-                print(f"Running native {args.scenario} acceptance with a disposable relay.", flush=True)
+                print(f"Running native {scenario} acceptance with a disposable relay.", flush=True)
                 # flutter test's golden-file proxy needs a DDS custom stream,
                 # even though this scenario has no golden comparisons. Android
                 # uses the official integration driver over the VM service.
@@ -166,7 +178,7 @@ def main():
                     command += ["drive", "--no-dds", "--driver", "test_driver/integration_test.dart", "--target"]
                 else:
                     command += ["test"]
-                command += [f"integration_test/{args.scenario}_test.dart", "-d", args.device, "--dart-define-from-file", str(config)]
+                command += [f"integration_test/{scenario}_test.dart", "-d", device, "--dart-define-from-file", str(config)]
                 with (directory / "flutter.log").open("w") as log:
                     try:
                         result = subprocess.run(command, cwd=ROOT / "clients/flutter", stdout=log, stderr=log, timeout=1200)
@@ -190,7 +202,7 @@ def main():
                     "attachments": "explicit attachments, offline queue, encrypted reopen, download, export boundary, duplicate names, cancellation and reconnect without duplicates.",
                     "conversations": "saved contacts, talking before verifying, verification from the conversation on both sides, rename, duplex text, offline queue, encrypted reopen, pagination, reconnect without duplicates.",
                 }
-                print("PASS: " + summaries[args.scenario])
+                print("PASS: " + summaries[scenario])
             finally:
                 if control:
                     control.shutdown()
@@ -199,8 +211,7 @@ def main():
                     worker.join(timeout=10)
                 stop()
                 for number in reversed_ports:
-                    subprocess.run([adb, "-s", args.device, "reverse", "--remove", f"tcp:{number}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                subprocess.run([flutter, "clean"], cwd=ROOT / "clients/flutter", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=True)
+                    subprocess.run([adb, "-s", device, "reverse", "--remove", f"tcp:{number}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

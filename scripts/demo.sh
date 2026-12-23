@@ -9,6 +9,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/require.sh"
 DATA="${ARVEIL_DEMO_DATA:-$(mktemp -d)}"
 PORT="${ARVEIL_DEMO_PORT:-18448}"
 RELAY="$ROOT/relay/bin/arveil-relay"
@@ -106,7 +107,7 @@ GROUP_ID="$(sed -n 's/^conversation \([0-9a-f]*\) .*/\1/p' "$DATA/alice.history"
 
 step "relay database inventory (I-01): tables, no plaintext, no MLS group id"
 stop_relay
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "relay database inventory"; then
   sqlite3 "$DATA/relay/realm.db" '.tables' | tee "$DATA/tables"
   for forbidden in conversation room message group; do
     if grep -qi "$forbidden" "$DATA/tables"; then fail "relay has a table named like '$forbidden'"; fi
@@ -119,8 +120,6 @@ if command -v sqlite3 >/dev/null; then
   echo "$DUMP" | grep -qi "$GROUP_ID" && fail "MLS group id found in the relay database"
   echo "no plaintext, no group id ($GROUP_ID), no conversation table"
   sqlite3 "$DATA/relay/realm.db" 'SELECT "memberships", COUNT(*) FROM realm_memberships; SELECT "mailboxes", COUNT(*) FROM mailboxes; SELECT "envelopes left", COUNT(*) FROM queued_envelopes; SELECT "key packages consumed", COUNT(*) FROM key_packages WHERE consumed = 1;'
-else
-  echo "sqlite3 not installed: inventory skipped"
 fi
 
 step "demo ok"

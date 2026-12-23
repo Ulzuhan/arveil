@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/require.sh"
 DATA="$(mktemp -d)"
 PORT="${ARVEIL_P3B_PORT:-18490}"
 RELAY="$ROOT/relay/bin/arveil-relay"
@@ -28,7 +29,7 @@ start_relay() {
 invite() { "$RELAY" invite -data-dir "$DATA/relay" | sed -n 's/^invite: //p'; }
 route_of() { sed -n 's/^route: //p' "$1"; }
 
-command -v sqlite3 > /dev/null || { echo "sqlite3 not available: skipping"; exit 0; }
+need sqlite3 "all of phase 3b" || exit 0
 
 (cd "$ROOT/relay" && go build -o bin/arveil-relay ./cmd/arveil-relay)
 (cd "$ROOT/core" && cargo build -q -p arveil-cli)

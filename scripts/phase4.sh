@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/require.sh"
 DATA="$(mktemp -d)"
 PORT="${ARVEIL_P4_PORT:-18500}"
 ADMIN_PORT=$((PORT + 1))
@@ -105,7 +106,7 @@ NUM_AFTER="$(sed -n 's/^  safety number: //p' "$DATA/p1.contacts2" | head -1)"
 [ "$NUM_BEFORE" = "$NUM_AFTER" ] || fail "naming a contact changed its safety number"
 "$CLI" chat history --data-dir "$DATA/p1" > "$DATA/p1.history"
 grep -q "peers: Ana/" "$DATA/p1.history" || fail "the name is not used in the history"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "search for local names in the relay database"; then
   sqlite3 "$DATA/relay/realm.db" '.dump' > "$DATA/relay.dump"
   grep -qa "Ana" "$DATA/relay.dump" && fail "a local name reached the realm"
 fi
@@ -189,7 +190,7 @@ step "M4.1 packaging: the unit and the compose file are valid, and the image ser
 [ -f "$ROOT/relay/Dockerfile" ] || fail "no Dockerfile"
 [ -f "$ROOT/relay/compose.yaml" ] || fail "no compose file"
 [ -f "$ROOT/relay/packaging/arveil-relay.service" ] || fail "no systemd unit"
-if command -v systemd-analyze >/dev/null; then
+if need systemd-analyze "full check of the systemd unit"; then
   # Verify a copy whose ExecStart points at the binary just built: the unit
   # ships with the installed path, which is not there on a build machine.
   sed "s#^ExecStart=/usr/local/bin/arveil-relay#ExecStart=$RELAY#" \
@@ -202,12 +203,12 @@ if command -v systemd-analyze >/dev/null; then
   fi
   echo "systemd unit verified"
 else
-  echo "systemd-analyze not installed: unit checked for its required directives only"
+  # At least its required directives.
   for directive in ExecStart User StateDirectory NoNewPrivileges ProtectSystem; do
     grep -q "^$directive" "$ROOT/relay/packaging/arveil-relay.service" || fail "the unit has no $directive"
   done
 fi
-if docker info > /dev/null 2>&1; then
+if need docker "compose file, image build and a conversation through it"; then
   docker compose -f "$ROOT/relay/compose.yaml" config > /dev/null || fail "the compose file is not valid"
   docker build -q -f "$ROOT/relay/Dockerfile" -t arveil-relay:phase4 "$ROOT" > "$DATA/image" || fail "the image did not build"
   CPORT=$((PORT + 3))
@@ -228,8 +229,6 @@ if docker info > /dev/null 2>&1; then
   docker rm -f "$CID" > /dev/null
   grep -q "message: hola desde el contenedor" "$DATA/c1.sync" || fail "the container did not carry a conversation"
   echo "the image builds and serves a real conversation"
-else
-  echo "docker not available: image build skipped"
 fi
 
 step "phase 4 ok"
