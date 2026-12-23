@@ -66,7 +66,7 @@ The channel is carrier independent ([ADR-008](adr/ADR-008-carrier-independent-tr
 | LAN | `-listen 0.0.0.0:8447 -advertise lan=ws://<host>:8447/v1/channel` | Nothing leaves the house, and nothing works away from it |
 | Tailscale | The same, bound to the tailnet address, advertised as `tailnet=` | Your tailnet coordinator learns who connects to what, and when |
 | Cloudflare Tunnel | `cloudflared tunnel run` pointing at a local proxy, advertised as `public=wss://realm.example.org/v1/channel`; follow [the tunnel recipe](TUNNEL.md) | Cloudflare sees connection metadata and terminates TLS; it sees opaque frames, never content |
-| TLS by the relay | `-tls-cert cert.pem -tls-key key.pem`, advertised as `wss://` | You own certificate renewal, and the port is exposed directly |
+| TLS by the relay | `-tls-cert cert.pem -tls-key key.pem`, advertised as `wss://` | You own certificate renewal, and the port is exposed directly. It speaks HTTP/1.1 only. With v0.2.0, let a proxy terminate TLS instead |
 
 Advertise several and clients try them in order, skipping the ones that do not answer:
 

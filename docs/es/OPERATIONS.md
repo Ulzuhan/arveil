@@ -69,7 +69,7 @@ El canal es independiente del portador ([ADR-008](adr/ADR-008-carrier-independen
 | LAN | `-listen 0.0.0.0:8447 -advertise lan=ws://<host>:8447/v1/channel` | Nada sale de casa, y nada funciona fuera de casa |
 | Tailscale | Lo mismo, atado a la dirección del tailnet y anunciado como `tailnet=` | El coordinador de tu tailnet sabe quién conecta con qué, y cuándo |
 | Túnel de Cloudflare | `cloudflared tunnel run` apuntando a un proxy local, anunciado como `public=wss://realm.example.org/v1/channel`; sigue [la receta del túnel](TUNNEL.md) | Cloudflare ve metadatos de conexión y termina TLS; ve tramas opacas, nunca contenido |
-| TLS en el relay | `-tls-cert cert.pem -tls-key key.pem`, anunciado como `wss://` | La renovación del certificado es tuya, y el puerto queda expuesto directamente |
+| TLS en el relay | `-tls-cert cert.pem -tls-key key.pem`, anunciado como `wss://` | La renovación del certificado es tuya, y el puerto queda expuesto directamente. Solo habla HTTP/1.1. Con v0.2.0, deja que un proxy termine el TLS |
 
 Anuncia varios y los clientes los prueban en orden, saltándose los que no contestan:
 

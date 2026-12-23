@@ -181,6 +181,8 @@ case "$TLS_BOOTSTRAP" in
 esac
 ARVEIL_TLS_CA="$DATA/ca.crt" "$CLI" probe "$TLS_BOOTSTRAP" | tee "$DATA/tls.probe"
 grep -q "probe ok" "$DATA/tls.probe" || fail "no client could reach the relay over TLS"
+openssl s_client -connect "127.0.0.1:$TLS_PORT" -alpn h2,http/1.1 < /dev/null > "$DATA/tls.alpn" 2> /dev/null || true
+grep -q "ALPN protocol: http/1.1" "$DATA/tls.alpn" || fail "the relay negotiated a protocol other than HTTP/1.1"
 expect_fail "$DATA/tls.noca" "$CLI" probe "$TLS_BOOTSTRAP" || fail "a client trusted an unknown certificate"
 
 step "M4.1 packaging: the unit and the compose file are valid, and the image serves a realm"

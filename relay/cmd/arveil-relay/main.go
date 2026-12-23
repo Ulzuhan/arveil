@@ -299,10 +299,7 @@ func serve() {
 		logger.Printf("admin listening on %s (%s, %s)", adminLn.Addr(), server.HealthPath, server.MetricsPath)
 	}
 
-	httpSrv := &http.Server{
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	httpSrv := channelServer(srv.Handler())
 	var serveErr error
 	if *tlsCert != "" {
 		// TLS served here, for a realm reached directly instead of through
@@ -315,6 +312,19 @@ func serve() {
 	}
 	if serveErr != nil && serveErr != http.ErrServerClosed {
 		logger.Fatalf("serve: %v", serveErr)
+	}
+}
+
+// channelServer carries the WebSocket channel. Every client opens it with an
+// HTTP/1.1 upgrade, so nothing else is offered: with TLS served here, Go would
+// also negotiate HTTP/2, which no client uses.
+func channelServer(handler http.Handler) *http.Server {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		Protocols:         protocols,
 	}
 }
 
