@@ -69,7 +69,7 @@ func WriteTo(w io.Writer, s Snapshot) error {
 		{"arveil_notification_hints_total", "Notification hints sent.", "counter", HintsSent.Load()},
 		{"arveil_notification_hints_failed_total", "Notification hints that failed.", "counter", HintsFailed.Load()},
 		{"arveil_activity_notices_total", "Activity notices sent over the channel.", "counter", WakeupsSent.Load()},
-		{"arveil_activity_subscriptions", "Devices subscribed to activity notices right now.", "gauge", WatchSubscriptions.Load()},
+		{"arveil_activity_subscriptions", "Subscriptions to activity notices right now; a device may hold two.", "gauge", WatchSubscriptions.Load()},
 		{"arveil_store_errors_total", "Failures of the database or of the files.", "counter", StoreErrors.Load()},
 		{"arveil_last_sweep_timestamp_seconds", "When every periodic sweep last succeeded; the relay's start until one does.", "gauge", LastSweep.Load()},
 	}

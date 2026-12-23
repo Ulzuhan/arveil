@@ -364,9 +364,8 @@ func TestWatchKeyRotationAndRepeatedSubscription(t *testing.T) {
 	}
 	other := r.dial(r.static)
 	r.put(other, "d1")
-	if f, _, ok := watch.recv(2 * time.Second); !ok || f.Payload.Kind != channel.KindMailboxWakeup {
-		t.Fatalf("watch session lost its subscription: %+v %v", f, ok)
-	}
+	r.told(watch)
+	r.told(member)
 	// A new key ends the session still holding the old one.
 	r.registerWatchKey(member)
 	if f, _, ok := watch.recv(2 * time.Second); ok {
@@ -438,4 +437,165 @@ func TestNoticeRechecksTheDevice(t *testing.T) {
 	if f, _, ok := watch.recv(2 * time.Second); ok {
 		t.Fatalf("notice reached a revoked device: %+v", f)
 	}
+}
+
+// told requires that a session hears one notice.
+func (r *watchRig) told(c *testConn) {
+	r.t.Helper()
+	if f, _, ok := c.recv(2 * time.Second); !ok || f.ID != 0 || f.Payload.Kind != channel.KindMailboxWakeup {
+		r.t.Fatalf("no notice: %+v, ok %v", f, ok)
+	}
+}
+
+// quiet requires that a session hears nothing.
+func (r *watchRig) quiet(c *testConn) {
+	r.t.Helper()
+	if f, _, ok := c.recv(150 * time.Millisecond); ok {
+		r.t.Fatalf("unexpected frame: %+v", f)
+	}
+}
+
+func (r *watchRig) subscribed(key noise.DHKey) *testConn {
+	r.t.Helper()
+	c := r.dial(key)
+	if f, _ := c.call(channel.Payload{Kind: channel.KindMailboxWatch}); f.Payload.Kind != channel.KindAck {
+		r.t.Fatalf("subscription refused: %+v", f.Payload)
+	}
+	return c
+}
+
+func (r *watchRig) fetch(member *testConn, cursor uint64, limit uint16) (ids [][]byte, next uint64) {
+	r.t.Helper()
+	f, _ := member.call(channel.Payload{Kind: channel.KindEnvelopeFetch, MailboxID: r.mailbox.MailboxID,
+		ReadCapability: r.mailbox.ReadCapability, Cursor: cursor, Limit: limit})
+	if f.Payload.Kind != channel.KindEnvelopes {
+		r.t.Fatalf("fetch: %+v", f.Payload)
+	}
+	for _, item := range f.Payload.Items {
+		ids = append(ids, item.DeliveryID)
+	}
+	return ids, f.Payload.NextCursor
+}
+
+func (r *watchRig) ack(member *testConn, ids ...[]byte) {
+	r.t.Helper()
+	if f, _ := member.call(channel.Payload{Kind: channel.KindEnvelopeAck, MailboxID: r.mailbox.MailboxID,
+		ReadCapability: r.mailbox.ReadCapability, DeliveryIDs: ids}); f.Payload.Kind != channel.KindAck {
+		r.t.Fatalf("ack: %+v", f.Payload)
+	}
+}
+
+func TestTheAppAndItsServiceBothHear(t *testing.T) {
+	r := newWatchRig(t)
+	sender := r.dial(r.static)
+	key := r.registerWatchKey(sender)
+	app := r.subscribed(r.static)
+	service := r.subscribed(key)
+	r.put(sender, "d1")
+	r.told(app)
+	r.told(service)
+
+	// The service leaves; the app still hears.
+	service.ws.CloseNow()
+	ids, _ := r.fetch(sender, 0, 0)
+	r.ack(sender, ids...)
+	r.put(sender, "d2")
+	r.told(app)
+}
+
+func TestASecondMemberSessionReplacesTheFirstWithoutClosingIt(t *testing.T) {
+	r := newWatchRig(t)
+	sender := r.dial(r.static)
+	first := r.subscribed(r.static)
+	second := r.subscribed(r.static)
+	r.put(sender, "d1")
+	r.told(second)
+	r.quiet(first)
+	if f, _ := first.call(channel.Payload{Kind: channel.KindPing}); f.Payload.Kind != channel.KindPong {
+		t.Fatalf("the replaced member session ended: %+v", f.Payload)
+	}
+}
+
+func TestMailThatArrivesDuringASyncIsAnnounced(t *testing.T) {
+	r := newWatchRig(t)
+	device := r.dial(r.static)
+	app := r.subscribed(r.static)
+	r.put(device, "d1")
+	r.told(app)
+	ids, _ := r.fetch(device, 0, 0)
+	// Everything queued has been given, though not acknowledged yet.
+	r.put(device, "d2")
+	r.told(app)
+	// A second one before the device reads again says nothing new.
+	r.put(device, "d3")
+	r.quiet(app)
+	r.ack(device, ids...)
+	r.told(app) // d2 and d3 are still unread.
+	ids, _ = r.fetch(device, 0, 0)
+	r.ack(device, ids...)
+	r.quiet(app)
+}
+
+func TestAnAckAnnouncesTheNextPage(t *testing.T) {
+	r := newWatchRig(t)
+	r.queue(120, 100)
+	device := r.dial(r.static)
+	app := r.subscribed(r.static)
+	r.told(app) // Mail was waiting.
+	var cursor uint64
+	for _, want := range []struct {
+		page int
+		more bool
+	}{{50, true}, {50, true}, {20, false}} {
+		var ids [][]byte
+		ids, cursor = r.fetch(device, cursor, 50)
+		if len(ids) != want.page {
+			t.Fatalf("page of %d, want %d", len(ids), want.page)
+		}
+		r.quiet(app)
+		r.ack(device, ids...)
+		if want.more {
+			r.told(app)
+		} else {
+			r.quiet(app)
+		}
+	}
+	// An acknowledgement of nothing, as from a client that is stuck.
+	r.put(device, "d1")
+	r.told(app)
+	r.ack(device)
+	r.quiet(app)
+}
+
+// Envelopes a client read before a backup was restored come back and are never
+// acknowledged again. They must not silence the notices of new mail.
+func TestEnvelopesAlreadyReadDoNotSilenceNewMail(t *testing.T) {
+	r := newWatchRig(t)
+	r.queue(3, 100)
+	if err := r.db.RaiseSeqFloor(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	device := r.dial(r.static)
+	app := r.subscribed(r.static)
+	r.told(app)
+	if ids, _ := r.fetch(device, 1000, 0); len(ids) != 0 {
+		t.Fatalf("read again: %d", len(ids))
+	}
+	r.put(device, "new")
+	r.told(app)
+}
+
+func TestReadingFromTheBeginningDoesNotLowerTheMark(t *testing.T) {
+	r := newWatchRig(t)
+	r.queue(3, 100)
+	device := r.dial(r.static)
+	r.fetch(device, 0, 0)
+	r.fetch(device, 0, 1)
+	if got := r.srv.handed.upTo(r.mailbox.MailboxID); got != 3 {
+		t.Fatalf("mark %d", got)
+	}
+	app := r.subscribed(r.static)
+	r.told(app)
+	r.put(device, "d4")
+	r.told(app)
 }

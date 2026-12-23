@@ -57,6 +57,7 @@ type Server struct {
 
 	watchOnce sync.Once
 	watchers  *watchHub
+	handed    handedMarks
 }
 
 // Handler returns the HTTP handler mounting the channel route.

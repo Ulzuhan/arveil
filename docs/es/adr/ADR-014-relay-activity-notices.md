@@ -28,8 +28,8 @@ Cómo lo resuelven otras apps sin Google: en Android, SimpleX Chat mantiene un s
 ### 1. El relay avisa de la actividad por el canal
 
 - **Suscripción.** `MailboxWatch {}` suscribe la sesión a los buzones de su dispositivo. El relay responde `Ack` y, si alguno no está vacío, envía un aviso en ese momento. Así, al reconectar se recupera un aviso perdido sin conexión, sin reintentos ni estado de notificación duradero.
-- **Aviso.** `MailboxWakeup {}` es un frame no solicitado del relay, con id 0. Se envía cuando un buzón vigilado pasa de vacío a ocupado. No lleva id de buzón, número, remitente ni tamaño.
-- **Una suscripción por dispositivo.** Una nueva sustituye y cierra la anterior.
+- **Aviso.** `MailboxWakeup {}` es un frame no solicitado del relay, con id 0. Se envía cuando un buzón vigilado tiene correo que todavía no se ha entregado al dispositivo: cuando llega un sobre después de que el dispositivo lo haya leído todo, y cuando confirma una página y queda más. Un aviso cubre todo lo que llegue hasta que el dispositivo vuelva a leer. No lleva id de buzón, número, remitente ni tamaño. El relay guarda solo en memoria el número más alto que ha entregado de cada buzón; tras un reinicio, y hasta la primera lectura, anuncia el paso de vacío a ocupado.
+- **Una suscripción por dispositivo y tipo de sesión.** La aplicación abierta (sesión de miembro) y el servicio en segundo plano (sesión de vigilancia) reciben los dos el aviso. Una suscripción nueva sustituye a la anterior de su tipo; una sesión de vigilancia sustituida se cierra, y una de miembro sigue abierta sin avisos.
 - **Mantener viva la conexión.** `Ping`/`Pong` ya existen. El cliente envía pings con un intervalo que se mide por ruta durante la aceptación, porque túneles y NAT cierran conexiones inactivas en minutos o menos.
 - **Tamaño fijo.** Los frames de aviso y sus pings se rellenan a un mismo tamaño, para que quien observe la ruta no distinga un aviso de un ping por su longitud.
 - **Compatibilidad.** Los clientes antiguos nunca envían `MailboxWatch` ni reciben frames no solicitados.
@@ -101,7 +101,7 @@ El contenido de las conversaciones no se ve afectado. Un aviso solo dice que un 
 
 1. Una sesión de vigilancia rechaza cualquier frame que no sea `Ping`, `MailboxWatch` o `EndpointListGet`, incluidos descarga, confirmación, envío, blobs, KeyPackages, manifiestos, invitaciones y `NotifyHintSet`.
 2. Revocar el dispositivo cierra sus sesiones de vigilancia y rechaza su clave en el siguiente handshake.
-3. Un aviso al pasar de vacío a ocupado; ninguno por sobres posteriores hasta que el buzón vuelva a vaciarse; uno al suscribirse a un buzón ocupado.
+3. Un aviso cuando hay correo que no se ha entregado al dispositivo, tanto si llega a un buzón vacío como durante una sincronización o más allá de una página llena; ninguno por sobres posteriores hasta que el dispositivo vuelva a leer; uno al suscribirse a un buzón ocupado.
 4. Captura detrás de un túnel que termina TLS: avisos y pings no se distinguen por tamaño.
 5. Móvil Android físico: pantalla apagada y Doze, ahorro de batería, cambio de Wi-Fi a datos y vuelta, reinicio, muerte del proceso, retirada de Recientes, forzar cierre y reabrir. Se miden demora y consumo por LAN o tailnet y por el túnel público.
 6. La notificación no muestra remitente, conversación ni número; no se abre el perfil y las marcas de no leído no cambian.

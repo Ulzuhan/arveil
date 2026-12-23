@@ -104,10 +104,16 @@ func (srv *Server) envelopePut(ctx context.Context, s *session, f channel.Frame,
 		return srv.storeError(f.ID, "envelope put", err)
 	}
 	metrics.EnvelopesStored.Add(1)
-	// Only the empty to non-empty transition is worth a hint (M3.4).
-	if res.WasEmpty && !res.Duplicate {
-		srv.notifyMailbox(ctx, p.MailboxID)
-		srv.wakeMailbox(ctx, p.MailboxID)
+	if !res.Duplicate {
+		// Only the empty to non-empty transition is worth a hint (M3.4).
+		if res.WasEmpty {
+			srv.notifyMailbox(ctx, p.MailboxID)
+		}
+		// The device has been given all that was queued, acknowledged or not:
+		// it does not expect more. Otherwise a notice is already on its way.
+		if res.WasEmpty || res.PrevMaxSeq <= srv.handed.upTo(p.MailboxID) {
+			srv.wakeMailbox(ctx, p.MailboxID)
+		}
 	}
 	return channel.Frame{ID: f.ID, Payload: channel.Payload{Kind: channel.KindEnvelopeAccepted, EffectiveExpiry: uint64(res.EffectiveExpiry)}}
 }
@@ -124,6 +130,8 @@ func (srv *Server) envelopeFetch(ctx context.Context, s *session, f channel.Fram
 	if err != nil {
 		return srv.storeError(f.ID, "envelope fetch", err)
 	}
+	// An envelope stored since the page was read is announced by the ack.
+	srv.handed.record(p.MailboxID, next)
 	out := make([]channel.EnvelopeItem, 0, len(items))
 	for _, e := range items {
 		out = append(out, channel.EnvelopeItem{Seq: e.Seq, DeliveryID: e.DeliveryID, HpkeEnc: e.HpkeEnc, Ciphertext: e.Ciphertext})
@@ -141,6 +149,16 @@ func (srv *Server) envelopeAck(ctx context.Context, s *session, f channel.Frame,
 	}
 	if err := srv.Store.AckEnvelopes(ctx, p.MailboxID, p.DeliveryIDs); err != nil {
 		return srv.storeError(f.ID, "envelope ack", err)
+	}
+	// More arrived while the device was busy with a page, or did not fit in
+	// it. A device that acknowledges nothing is not told again.
+	if len(p.DeliveryIDs) > 0 {
+		more, err := srv.Store.HasEnvelopesAfter(ctx, p.MailboxID, srv.handed.upTo(p.MailboxID), now)
+		if err != nil {
+			srv.noteStoreError("activity notice", err)
+		} else if more {
+			srv.wakeMailbox(ctx, p.MailboxID)
+		}
 	}
 	return channel.Frame{ID: f.ID, Payload: channel.Payload{Kind: channel.KindAck}}
 }

@@ -13,9 +13,11 @@ import (
 )
 
 // Activity notices (ADR-014). A session sends MailboxWatch to be told,
-// with an empty MailboxWakeup, when a mailbox of its device goes from empty
-// to non-empty. A device has at most one subscription: a new one replaces
-// the previous, and a watch session whose subscription is replaced closes.
+// with an empty MailboxWakeup, when a mailbox of its device holds mail the
+// device has not been given yet. A device has at most one subscription per
+// kind of session, so that the open app and its background service both
+// hear. A new one replaces the previous of its kind, and a watch session
+// whose subscription is replaced closes.
 //
 // Nothing here is durable. A subscription that starts on a mailbox holding
 // mail is notified at once, so a notice lost while the device was away is
@@ -37,6 +39,11 @@ type subscription struct {
 	once     sync.Once
 }
 
+// slot names the place this subscription takes in the hub.
+func (s *subscription) slot() slotKey {
+	return slotKey{deviceKey(s.identity, s.device), s.watchKey != nil}
+}
+
 func (s *subscription) cancel() { s.once.Do(func() { close(s.done) }) }
 
 func (s *subscription) active() bool {
@@ -55,19 +62,25 @@ func deviceKey(identity, device []byte) string {
 	return hex.EncodeToString(identity) + "/" + hex.EncodeToString(device)
 }
 
+// slotKey is one device and one kind of session.
+type slotKey struct {
+	device string
+	watch  bool
+}
+
 type watchHub struct {
 	mu   sync.Mutex
-	subs map[string]*subscription
+	subs map[slotKey]*subscription
 }
 
 func (h *watchHub) subscribe(identity, device, watchKey []byte) *subscription {
 	sub := &subscription{identity: identity, device: device, watchKey: watchKey,
 		wake: make(chan struct{}, 1), done: make(chan struct{})}
-	key := deviceKey(identity, device)
+	key := sub.slot()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.subs == nil {
-		h.subs = map[string]*subscription{}
+		h.subs = map[slotKey]*subscription{}
 	}
 	if old := h.subs[key]; old != nil {
 		old.cancel()
@@ -77,10 +90,10 @@ func (h *watchHub) subscribe(identity, device, watchKey []byte) *subscription {
 	return sub
 }
 
-// unsubscribe removes sub if it is still its device's subscription.
+// unsubscribe removes sub if nothing has replaced it.
 func (h *watchHub) unsubscribe(sub *subscription) {
 	sub.cancel()
-	key := deviceKey(sub.identity, sub.device)
+	key := sub.slot()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.subs[key] == sub {
@@ -89,16 +102,18 @@ func (h *watchHub) unsubscribe(sub *subscription) {
 	metrics.WatchSubscriptions.Store(int64(len(h.subs)))
 }
 
+// wake tells both kinds of session of a device.
 func (h *watchHub) wake(identity, device []byte) {
+	key := deviceKey(identity, device)
 	h.mu.Lock()
-	sub := h.subs[deviceKey(identity, device)]
-	h.mu.Unlock()
-	if sub == nil {
-		return
-	}
-	select {
-	case sub.wake <- struct{}{}:
-	default:
+	defer h.mu.Unlock()
+	for _, watch := range []bool{false, true} {
+		if sub := h.subs[slotKey{key, watch}]; sub != nil {
+			select {
+			case sub.wake <- struct{}{}:
+			default:
+			}
+		}
 	}
 }
 
@@ -115,14 +130,13 @@ func (h *watchHub) of(identity []byte) []*subscription {
 	return out
 }
 
-// dropStaleWatch ends the device's subscription if a watch session holds
-// it with a key other than `current` (nil: the key was removed). A member
-// session's subscription is left alone.
+// dropStaleWatch ends the subscription of the device's watch session if it
+// holds a key other than `current` (nil: the key was removed).
 func (h *watchHub) dropStaleWatch(identity, device, current []byte) {
-	key := deviceKey(identity, device)
+	key := slotKey{deviceKey(identity, device), true}
 	h.mu.Lock()
 	sub := h.subs[key]
-	if sub == nil || sub.watchKey == nil || string(sub.watchKey) == string(current) {
+	if sub == nil || string(sub.watchKey) == string(current) {
 		h.mu.Unlock()
 		return
 	}
@@ -144,8 +158,8 @@ func (srv *Server) watchIdle() time.Duration {
 	return DefaultWatchIdle
 }
 
-// wakeMailbox notifies the subscription of the device owning a mailbox
-// that has just stopped being empty.
+// wakeMailbox notifies the sessions of the device owning a mailbox that holds
+// mail it has not been given.
 func (srv *Server) wakeMailbox(ctx context.Context, mailboxID []byte) {
 	identity, device, err := srv.Store.MailboxOwner(ctx, mailboxID)
 	if err != nil {

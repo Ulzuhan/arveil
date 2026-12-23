@@ -357,6 +357,8 @@ type PutResult struct {
 	// mailbox. Only that transition is worth a notification hint (M3.4):
 	// anything finer would let whoever runs the notifier count messages.
 	WasEmpty bool
+	// PrevMaxSeq is the highest number already queued, 0 if there was none.
+	PrevMaxSeq uint64
 }
 
 // SetNotifyHint stores, replaces or (with an empty url) removes the
@@ -425,7 +427,8 @@ func (s *Store) PutEnvelope(ctx context.Context, mailboxID, deliveryID, hpkeEnc,
 	}
 
 	var queued int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_envelopes WHERE mailbox_id = ?`, mailboxID).Scan(&queued); err != nil {
+	var prevMax uint64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM queued_envelopes WHERE mailbox_id = ?`, mailboxID).Scan(&queued, &prevMax); err != nil {
 		return nil, err
 	}
 	if queued >= MaxMailboxQueue {
@@ -453,7 +456,7 @@ func (s *Store) PutEnvelope(ctx context.Context, mailboxID, deliveryID, hpkeEnc,
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &PutResult{EffectiveExpiry: expiry, WasEmpty: queued == 0}, nil
+	return &PutResult{EffectiveExpiry: expiry, WasEmpty: queued == 0, PrevMaxSeq: prevMax}, nil
 }
 
 // RaiseSeqFloor makes every mailbox number its next envelope from `now`, or
@@ -512,6 +515,16 @@ func (s *Store) FetchEnvelopes(ctx context.Context, mailboxID []byte, cursor uin
 		next = e.Seq
 	}
 	return out, next, rows.Err()
+}
+
+// HasEnvelopesAfter reports whether a mailbox holds an unexpired envelope
+// numbered above seq.
+func (s *Store) HasEnvelopesAfter(ctx context.Context, mailboxID []byte, seq uint64, now time.Time) (bool, error) {
+	var has bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM queued_envelopes WHERE mailbox_id = ? AND seq > ? AND expires_at > ?)`,
+		mailboxID, seq, now.Unix()).Scan(&has)
+	return has, err
 }
 
 // AckEnvelopes deletes the named envelopes of a mailbox. Idempotent.

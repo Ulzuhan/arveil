@@ -28,8 +28,8 @@ How messengers solve this without Google: on Android, SimpleX Chat keeps a foreg
 ### 1. The relay announces activity over the channel
 
 - **Subscribe.** `MailboxWatch {}` subscribes the session to the mailboxes of its device. The relay answers `Ack` and immediately sends a wakeup if any of them is non-empty. A reconnect therefore recovers a notice lost while offline, with no retries and no durable notification state.
-- **Notice.** `MailboxWakeup {}` is an unsolicited frame from the relay, with frame id 0. It is sent when a watched mailbox goes from empty to non-empty. It carries no mailbox id, count, sender or size.
-- **One subscription per device.** A new subscription replaces and closes the previous one.
+- **Notice.** `MailboxWakeup {}` is an unsolicited frame from the relay, with frame id 0. It is sent when a watched mailbox holds mail the device has not been given yet: when an envelope arrives after the device has read everything, and when it acknowledges a page and more is waiting. One notice covers whatever arrives until the device reads again. It carries no mailbox id, count, sender or size. The relay keeps the highest number it has given out per mailbox in memory only; after a restart, until the first read, it announces the empty to non-empty transition.
+- **One subscription per device and kind of session.** The open app (a member session) and the background service (a watch session) are both told. A new subscription replaces the previous one of its kind; a replaced watch session is closed, a replaced member session stays open without notices.
 - **Keepalive.** `Ping`/`Pong` already exist. The client pings at an interval measured per carrier during acceptance, because tunnels and NATs close idle connections within minutes or less.
 - **Fixed size.** Watch frames and their pings are padded to one size, so an observer of the carrier cannot tell a notice from a keepalive by length.
 - **Compatibility.** Older clients never send `MailboxWatch` and never receive unsolicited frames.
@@ -101,7 +101,7 @@ The content of conversations is unaffected. A notice says only that a mailbox ha
 
 1. A watch session refuses every frame other than `Ping`, `MailboxWatch` and `EndpointListGet`, including fetch, ack, put, blobs, KeyPackages, manifests, invitations and `NotifyHintSet`.
 2. Revoking the device closes its watch sessions and refuses its watch key at the next handshake.
-3. One wakeup on the empty to non-empty transition; none for later envelopes until the mailbox is empty again; one on subscribing to a non-empty mailbox.
+3. One wakeup when there is mail the device has not been given, whether it arrives in an empty mailbox, during a sync or beyond a full page; none for later envelopes until the device reads again; one on subscribing to a non-empty mailbox.
 4. Capture behind a TLS-terminating tunnel: notices and pings cannot be told apart by size.
 5. Physical Android phone: screen off and Doze, battery saver, Wi-Fi to mobile data and back, reboot, process death, removal from Recents, force stop and reopening. Delay and battery use are measured over LAN or tailnet and over the public tunnel.
 6. The notification shows no sender, conversation or count; the profile is not opened and unread markers do not change.
