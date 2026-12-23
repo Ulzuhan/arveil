@@ -81,7 +81,19 @@ Behind a proxy every connection appears to come from the proxy, so the per-addre
 `-admin-listen 127.0.0.1:9090` serves `/healthz` and `/metrics`. Keep it off the tunnel: nothing outside needs it, and it is the one endpoint that answers without a handshake.
 
 - `/healthz` returns 200 when the database answers, 503 otherwise. `arveil-relay healthcheck` asks it and is what the container's health check runs.
-- `/metrics` is Prometheus text: connections, frames, envelopes stored and swept, blobs swept, pairings, notification hints. Counters only, with no labels, so scraping it cannot rebuild who talks to whom.
+- `/metrics` is Prometheus text: connections, frames, envelopes stored and swept, blobs swept, pairings, notification hints, storage failures and sizes on disk. Totals for the whole relay, with no labels, so scraping it cannot rebuild who talks to whom.
+
+Alert on these three:
+
+| Metric | Alert when |
+|---|---|
+| `arveil_store_errors_total` | It grows: the database or a file could not be read or written |
+| `arveil_last_sweep_timestamp_seconds` | It is more than 15 minutes old (three times the default `-sweep-interval`): expired data is not being removed |
+| `arveil_free_bytes` | Less than 1 GiB is left on the volume of the data directory |
+
+`arveil_database_bytes`, `arveil_database_wal_bytes` and `arveil_blob_bytes` say what takes the space. A size the relay cannot read is left out. `/healthz` stays at 200 on a full disk, on purpose: restarting the relay frees nothing, and it can still deliver what it holds.
+
+Each storage failure also leaves one log line, `<operation>: store error (sqlite_code=N)`, with `file=no-space`, `file=permission` or `file=other` when a file caused it. The device is told that the relay failed and tries again later.
 
 Logs are deliberately terse. A refusal says a limit bit, not which address hit it, and enrolments are logged with truncated identifiers.
 

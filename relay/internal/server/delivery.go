@@ -67,13 +67,30 @@ func (srv *Server) mailboxCreateForRequest(ctx context.Context, s *session, f ch
 	}}
 }
 
+// checkCapability returns the refusal, or nil. Only a rejected capability is
+// a 403: a client takes that as final and gives the message up, while a
+// failing disk says nothing about the capability.
+func (srv *Server) checkCapability(ctx context.Context, f channel.Frame, capability []byte, scope, operation string, now time.Time) *channel.Frame {
+	err := srv.Store.CheckCapability(ctx, f.Payload.MailboxID, capability, scope, now)
+	if err == nil {
+		return nil
+	}
+	var refusal channel.Frame
+	if errors.Is(err, store.ErrCapability) {
+		refusal = errFrame(f.ID, channel.CodeForbidden, scope+" capability rejected")
+	} else {
+		refusal = srv.storeError(f.ID, operation, err)
+	}
+	return &refusal
+}
+
 func (srv *Server) envelopePut(ctx context.Context, s *session, f channel.Frame, now time.Time) channel.Frame {
 	if !s.member() {
 		return errFrame(f.ID, channel.CodeUnauthorized, "not a member session")
 	}
 	p := f.Payload
-	if err := srv.Store.CheckCapability(ctx, p.MailboxID, p.WriteCapability, store.ScopeWrite, now); err != nil {
-		return errFrame(f.ID, channel.CodeForbidden, "write capability rejected")
+	if refusal := srv.checkCapability(ctx, f, p.WriteCapability, store.ScopeWrite, "envelope put", now); refusal != nil {
+		return *refusal
 	}
 	res, err := srv.Store.PutEnvelope(ctx, p.MailboxID, p.DeliveryID, p.HpkeEnc, p.Ciphertext, int64(p.RequestedExpiry), now)
 	switch {
@@ -100,8 +117,8 @@ func (srv *Server) envelopeFetch(ctx context.Context, s *session, f channel.Fram
 		return errFrame(f.ID, channel.CodeUnauthorized, "not a member session")
 	}
 	p := f.Payload
-	if err := srv.Store.CheckCapability(ctx, p.MailboxID, p.ReadCapability, store.ScopeRead, now); err != nil {
-		return errFrame(f.ID, channel.CodeForbidden, "read capability rejected")
+	if refusal := srv.checkCapability(ctx, f, p.ReadCapability, store.ScopeRead, "envelope fetch", now); refusal != nil {
+		return *refusal
 	}
 	items, next, err := srv.Store.FetchEnvelopes(ctx, p.MailboxID, p.Cursor, int(p.Limit), now)
 	if err != nil {
@@ -119,8 +136,8 @@ func (srv *Server) envelopeAck(ctx context.Context, s *session, f channel.Frame,
 		return errFrame(f.ID, channel.CodeUnauthorized, "not a member session")
 	}
 	p := f.Payload
-	if err := srv.Store.CheckCapability(ctx, p.MailboxID, p.ReadCapability, store.ScopeRead, now); err != nil {
-		return errFrame(f.ID, channel.CodeForbidden, "read capability rejected")
+	if refusal := srv.checkCapability(ctx, f, p.ReadCapability, store.ScopeRead, "envelope ack", now); refusal != nil {
+		return *refusal
 	}
 	if err := srv.Store.AckEnvelopes(ctx, p.MailboxID, p.DeliveryIDs); err != nil {
 		return srv.storeError(f.ID, "envelope ack", err)

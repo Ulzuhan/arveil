@@ -84,7 +84,19 @@ Detrás de un proxy todas las conexiones parecen venir del proxy, así que los l
 `-admin-listen 127.0.0.1:9090` sirve `/healthz` y `/metrics`. Mantenlo fuera del túnel: nada de fuera lo necesita, y es el único endpoint que responde sin handshake.
 
 - `/healthz` devuelve 200 cuando la base de datos responde, y 503 si no. `arveil-relay healthcheck` se lo pregunta, y es lo que ejecuta el health check del contenedor.
-- `/metrics` es texto de Prometheus: conexiones, tramas, sobres guardados y barridos, blobs barridos, emparejamientos y avisos de notificación. Solo contadores, sin etiquetas, así que raspar ese endpoint no permite reconstruir quién habla con quién.
+- `/metrics` es texto de Prometheus: conexiones, tramas, sobres guardados y barridos, blobs barridos, emparejamientos, avisos de notificación, fallos de almacenamiento y tamaños en disco. Totales de todo el relay, sin etiquetas, así que raspar ese endpoint no permite reconstruir quién habla con quién.
+
+Pon una alerta en estas tres:
+
+| Métrica | Alerta cuando |
+|---|---|
+| `arveil_store_errors_total` | Crece: no se pudo leer o escribir la base o un archivo |
+| `arveil_last_sweep_timestamp_seconds` | Tiene más de 15 minutos (tres veces el `-sweep-interval` por defecto): no se están borrando los datos caducados |
+| `arveil_free_bytes` | Queda menos de 1 GiB en el volumen del directorio de datos |
+
+`arveil_database_bytes`, `arveil_database_wal_bytes` y `arveil_blob_bytes` dicen qué ocupa el espacio. Si el relay no puede leer un tamaño, su línea no aparece. `/healthz` sigue en 200 con el disco lleno a propósito: reiniciar el relay no libera nada, y aún puede entregar lo que guarda.
+
+Cada fallo de almacenamiento deja además una línea en el registro, `<operación>: store error (sqlite_code=N)`, con `file=no-space`, `file=permission` o `file=other` si lo causó un archivo. Al dispositivo se le contesta que el relay ha fallado y lo intenta más tarde.
 
 Los logs son deliberadamente escuetos. Un rechazo dice que saltó un límite, no qué dirección lo provocó, y las altas se registran con identificadores truncados.
 

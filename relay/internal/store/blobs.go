@@ -59,6 +59,7 @@ var (
 // BlobStore couples the database with the two directories.
 type BlobStore struct {
 	s          *Store
+	dataDir    string
 	blobsDir   string
 	stagingDir string
 }
@@ -70,7 +71,7 @@ func (s *Store) initBlobs() error {
 
 // Blobs opens the file store under dataDir and reconciles leftovers.
 func (s *Store) Blobs(dataDir string) (*BlobStore, error) {
-	b := &BlobStore{s: s, blobsDir: filepath.Join(dataDir, "blobs"), stagingDir: filepath.Join(dataDir, "staging")}
+	b := &BlobStore{s: s, dataDir: dataDir, blobsDir: filepath.Join(dataDir, "blobs"), stagingDir: filepath.Join(dataDir, "staging")}
 	for _, d := range []string{b.blobsDir, b.stagingDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, err
@@ -352,6 +353,61 @@ func (b *BlobStore) Reconcile(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Usage is what the realm takes on disk and what is left. A field is nil when
+// it could not be read.
+type Usage struct {
+	Database, WAL, Blobs, Free *int64
+}
+
+// Usage reads the sizes now. Blobs includes uploads still in staging.
+func (b *BlobStore) Usage() Usage {
+	known := func(n int64, err error) *int64 {
+		if err != nil {
+			return nil
+		}
+		return &n
+	}
+	size := func(path string) (int64, error) {
+		info, err := os.Stat(path)
+		if err != nil {
+			return 0, err
+		}
+		return info.Size(), nil
+	}
+	database := filepath.Join(b.dataDir, DatabaseFile)
+	wal, err := size(database + "-wal")
+	if errors.Is(err, os.ErrNotExist) {
+		wal, err = 0, nil
+	}
+	return Usage{
+		Database: known(size(database)),
+		WAL:      known(wal, err),
+		Blobs:    known(b.blobBytes()),
+		Free:     known(freeBytes(b.dataDir)),
+	}
+}
+
+func (b *BlobStore) blobBytes() (int64, error) {
+	var total int64
+	for _, dir := range []string{b.blobsDir, b.stagingDir} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return 0, err
+		}
+		for _, e := range entries {
+			info, err := e.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue // Committed or swept while reading.
+			}
+			if err != nil {
+				return 0, err
+			}
+			total += info.Size()
+		}
+	}
+	return total, nil
 }
 
 func (b *BlobStore) String() string {

@@ -25,7 +25,7 @@ import (
 // committed between the two steps is harmless: the database is the source
 // of truth and the reconciler removes files that have no row.
 const (
-	backupDB      = "realm.db"
+	backupDB      = store.DatabaseFile
 	backupSecrets = "server-secrets"
 	backupBlobs   = "blobs"
 )

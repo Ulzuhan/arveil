@@ -25,7 +25,6 @@ import (
 	"github.com/Ulzuhan/arveil/relay/internal/endpoints"
 	"github.com/Ulzuhan/arveil/relay/internal/limits"
 	"github.com/Ulzuhan/arveil/relay/internal/links"
-	"github.com/Ulzuhan/arveil/relay/internal/metrics"
 	"github.com/Ulzuhan/arveil/relay/internal/realm"
 	"github.com/Ulzuhan/arveil/relay/internal/server"
 	"github.com/Ulzuhan/arveil/relay/internal/store"
@@ -267,29 +266,11 @@ func serve() {
 		logger.Fatalf("listen: %v", err)
 	}
 
-	// Periodic cleanup: counts only in logs, never identifiers.
 	go func() {
 		t := time.NewTicker(*sweepEvery)
 		defer t.Stop()
 		for range t.C {
-			r, err := st.Sweep(context.Background(), time.Now())
-			if err != nil {
-				logger.Printf("sweep failed")
-				continue
-			}
-			nb, err := blobs.Sweep(context.Background(), time.Now())
-			if err != nil {
-				logger.Printf("blob sweep failed")
-			}
-			np, err := st.SweepPairs(context.Background(), time.Now())
-			if err != nil {
-				logger.Printf("pairing sweep failed")
-			}
-			metrics.EnvelopesSwept.Add(r.Envelopes)
-			metrics.BlobsSwept.Add(nb)
-			if r.Envelopes > 0 || r.Invites > 0 || nb > 0 || np > 0 {
-				logger.Printf("sweep: %d envelope(s), %d invite(s), %d blob(s), %d pairing(s) removed", r.Envelopes, r.Invites, nb, np)
-			}
+			sweepOnce(context.Background(), st, blobs, logger, time.Now())
 		}
 	}()
 

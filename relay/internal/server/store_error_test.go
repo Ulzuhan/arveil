@@ -4,16 +4,37 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"syscall"
 	"testing"
 
 	"github.com/Ulzuhan/arveil/relay/internal/channel"
+	"github.com/Ulzuhan/arveil/relay/internal/metrics"
 )
 
 type privateStoreError struct{}
 
 func (privateStoreError) Error() string { return "SQL with private parameters and a profile path" }
 func (privateStoreError) Code() int     { return 517 }
+
+func TestStoreErrorNamesTheKindOfFileFailure(t *testing.T) {
+	for want, err := range map[string]error{
+		"no-space":   &fs.PathError{Op: "write", Path: "/private/path", Err: syscall.ENOSPC},
+		"permission": &fs.PathError{Op: "open", Path: "/private/path", Err: syscall.EACCES},
+		"other":      &fs.PathError{Op: "open", Path: "/private/path", Err: syscall.EIO},
+	} {
+		var output bytes.Buffer
+		before := metrics.StoreErrors.Load()
+		(&Server{Logger: log.New(&output, "", 0)}).storeError(1, "blob chunk", err)
+		if line := "blob chunk: store error (sqlite_code=0 file=" + want + ")\n"; output.String() != line {
+			t.Errorf("logged %q, want %q", output.String(), line)
+		}
+		if metrics.StoreErrors.Load() != before+1 {
+			t.Errorf("%s was not counted", want)
+		}
+	}
+}
 
 func TestStoreErrorLogsOnlyOperationAndSQLiteCode(t *testing.T) {
 	for _, tc := range []struct {

@@ -5,8 +5,11 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"database/sql"
+	"encoding/hex"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"os/exec"
@@ -16,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ulzuhan/arveil/relay/internal/metrics"
 	"github.com/Ulzuhan/arveil/relay/internal/store"
 )
 
@@ -373,5 +377,72 @@ func TestAFirstStartMakesNoCopy(t *testing.T) {
 		if strings.Contains(name, "pre-v") {
 			t.Fatalf("made %s without a migration", name)
 		}
+	}
+}
+
+func TestASweepThatFailsDoesNotStopTheOthers(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(dir, store.DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	blobs, err := st.Blobs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	identity, device := []byte{1}, []byte{3}
+	if err := st.CreateInvite(ctx, []byte("t"), "member", now.Add(time.Hour), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RedeemInvite(ctx, []byte("t"), now, store.Enrollment{IdentityID: identity, RootPublic: identity,
+		CredentialHash: []byte{2}, DeviceID: device, TransportKey: []byte{4}, SignedCred: []byte{5},
+		NotAfter: now.Add(time.Hour).Unix(), ManifestSeq: 1, SignedManifest: []byte{6}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mailbox, err := st.CreateMailbox(ctx, identity, device, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutEnvelope(ctx, mailbox.MailboxID, []byte("d"), []byte("e"), []byte("c"), 0, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.BeginPair(ctx, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	blob, _, err := blobs.Begin(ctx, identity, 10, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory that is not empty stands where the upload should be: it
+	// cannot be removed, whoever runs the test.
+	upload := filepath.Join(dir, "staging", hex.EncodeToString(blob))
+	if err := os.Remove(upload); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(upload, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var logged bytes.Buffer
+	metrics.LastSweep.Store(0)
+	later := now.Add(60 * 24 * time.Hour)
+	sweepOnce(ctx, st, blobs, log.New(&logged, "", 0), later)
+	want := "blob sweep: store error (sqlite_code=0 file=other)\n" +
+		"sweep: 1 envelope(s), 1 invite(s), 0 blob(s), 1 pairing(s) removed\n"
+	if logged.String() != want {
+		t.Fatalf("logged %q, want %q", logged.String(), want)
+	}
+	if metrics.LastSweep.Load() != 0 {
+		t.Fatal("a failed sweep counts as done")
+	}
+	if err := os.RemoveAll(upload); err != nil {
+		t.Fatal(err)
+	}
+	sweepOnce(ctx, st, blobs, log.New(&logged, "", 0), later)
+	if metrics.LastSweep.Load() != later.Unix() {
+		t.Fatal("a complete sweep is not recorded")
 	}
 }

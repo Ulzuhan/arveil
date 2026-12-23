@@ -17,6 +17,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// DatabaseFile is the database's name inside the data directory.
+const DatabaseFile = "realm.db"
+
 // MinSQLiteVersionNumber is 3.51.3 (ADR-004, WAL-reset fix).
 const MinSQLiteVersionNumber = 3051003
 
