@@ -592,6 +592,12 @@ def publish(args):
     if tap:
         bump_cask(tap, args.tag, version, build, packages["macos"][0])
     print("Done.")
+    reminders(feed_payload(feed, channel)["sequence"])
+
+
+def reminders(sequence):
+    """What is left once an announcement is on the website."""
+    print(f"Open a pull request that sets MIN_SEQUENCE to {sequence} in .github/workflows/update-feed.yml.")
 
 
 # --- Website and Homebrew ---------------------------------------------------
@@ -721,6 +727,7 @@ def renew_current(config, web, tag, work):
     if renewed["platforms"] != current["platforms"]:
         raise ReleaseError("Renewal changed the offer for the published packages.")
     publish_web(web, feed, channel, label, repo, tag, packages, archive=True)
+    reminders(renewed["sequence"])
 
 
 def commit(repo, paths, message):

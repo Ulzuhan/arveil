@@ -1,6 +1,11 @@
 name: Beta update feed
 on:
   workflow_dispatch:
+    inputs:
+      warn_days:
+        description: Open the issue when fewer days than this are left
+        type: number
+        default: 21
   schedule:
     - cron: "17 8 * * *"
   push:
@@ -8,12 +13,18 @@ on:
     paths:
       - '.github/workflows/update-feed.yml'
       - 'scripts/check_update_feed.py'
+      - 'scripts/update_feed_alert.py'
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    env:
+      # The last sequence published; raise it after every signature.
+      MIN_SEQUENCE: 9
+    outputs:
+      early: ${{ steps.early.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,7 +38,16 @@ jobs:
       - name: Check the channel used by the published build
         id: channel
         run: |
-          python3 scripts/check_update_feed.py --build "$RUNNER_TEMP/BUILD-android.json" --min-sequence 9 --min-days 7
+          python3 scripts/check_update_feed.py --build "$RUNNER_TEMP/BUILD-android.json" --min-sequence "$MIN_SEQUENCE" --min-days 7
+      # Turns nothing red: the alert job reads its outcome and opens an issue
+      # while there is still time to renew.
+      - name: Check for an early warning
+        id: early
+        continue-on-error: true
+        env:
+          WARN_DAYS: ${{ inputs.warn_days || 21 }}
+        run: |
+          python3 scripts/check_update_feed.py --build "$RUNNER_TEMP/BUILD-android.json" --min-sequence "$MIN_SEQUENCE" --min-days "$WARN_DAYS"
       - name: Report public route status when the channel check fails
         if: ${{ failure() && steps.channel.outcome == 'failure' }}
         run: |
@@ -38,3 +58,26 @@ jobs:
               --header 'User-Agent:' --header 'Accept-Encoding: identity' \
               --write-out "$path HTTP %{http_code} %{content_type}\n" "$site$path" || true
           done
+  alert:
+    needs: verify
+    if: ${{ !cancelled() && github.repository == 'Ulzuhan/arveil' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    # The only job that may write, and only to issues.
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: update-feed-alert
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open, update or close the renewal issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED: ${{ needs.verify.result }}
+          EARLY: ${{ needs.verify.outputs.early }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/update_feed_alert.py --repo "$GITHUB_REPOSITORY" --verified "$VERIFIED" --early "$EARLY" --run "$RUN"

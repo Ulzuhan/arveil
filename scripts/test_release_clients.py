@@ -269,9 +269,11 @@ class ReleaseClientsTests(unittest.TestCase):
                 self.announce(4, packages, build=20)
                 if days is not None:  # A draft that already carried an announcement.
                     attach(self.announce(5, packages, days=days))
-                self.publish()
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.publish()
                 self.assertEqual(calls, ["upload", "edit"] if days is None else ["delete-asset", "upload", "edit"])
                 sequence = 5 if days is None else 6
+                self.assertIn(f"MIN_SEQUENCE to {sequence} in .github", output.getvalue())
                 self.assertEqual(mocks["publish_web"].call_args.args[1].name, f"clients-beta-{sequence}.json")
                 self.assertFalse(mocks["publish_web"].call_args.kwargs["archive"])
                 mocks["bump_cask"].assert_called_once()
@@ -365,6 +367,7 @@ class ReleaseClientsTests(unittest.TestCase):
             release.cask_text('cask "arveil" do\nend\n', "0.1.0-beta.3", 21, "9" * 64)
 
     def test_expired_offer_renews_once_and_failed_deploy_reuses_receipt(self):
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         packages = self.packages()
         web = {"repo": self.root / "site", "site": "https://project.example"}
         public = web["repo"] / "arveil/updates/clients-beta.json"
@@ -481,6 +484,7 @@ class ReleaseClientsTests(unittest.TestCase):
             entries.append({"sequence": sequence, "build": 21, "manifest_sha256": release.sha256(output)})
             ledger.write_text(json.dumps({"schema": 1, "channels": {"beta": entries}}))
         mocks = contextlib.ExitStack()
+        mocks.enter_context(contextlib.redirect_stdout(io.StringIO()))
         for name, options in {"update_config": {"return_value": (DISTRIBUTION, "beta")},
                               "repository": {"return_value": REPO}, "release": {"return_value": item},
                               "fetch_live_manifest": {"return_value": public.read_bytes()}, "check_live": {}}.items():
@@ -521,7 +525,9 @@ class ReleaseClientsTests(unittest.TestCase):
                         self.assertRaisesRegex(release.ReleaseError, "nothing was signed"):
                     release.renew_current(config, web, TAG, self.root)
             signer.assert_not_called()
-            release.renew_current(config, web, TAG, self.root)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                release.renew_current(config, web, TAG, self.root)
+        self.assertIn("MIN_SEQUENCE to 10 in .github/workflows/update-feed.yml", output.getvalue())
         signer.assert_called_once()
         self.assertEqual(publish.call_args.args[1].name, "clients-beta-10.json")
 
