@@ -71,8 +71,14 @@ const (
 	// MaxEnvelopeBytes is the largest ciphertext accepted (ARCHITECTURE §5:
 	// 256 KiB after padding, plus AEAD tag and encapsulation overhead).
 	MaxEnvelopeBytes = 256*1024 + 64
-	// MaxMailboxQueue bounds pending envelopes per mailbox (prototype value).
-	MaxMailboxQueue = 1000
+	// MaxMailboxQueue and MaxMailboxBytes bound what waits in one mailbox:
+	// enough for a device that is away for weeks, and little enough that one
+	// device cannot fill the disk.
+	MaxMailboxQueue = 4000
+	MaxMailboxBytes = 256 * 1024 * 1024
+	// Fewer envelopes than this cannot reach MaxMailboxBytes, so their sizes
+	// are not added up.
+	mailboxBytesFrom = 1000
 	// DefaultEnvelopeTTL is the initial retention (ARCHITECTURE §5: 30 days).
 	DefaultEnvelopeTTL = 30 * 24 * time.Hour
 	// CapabilityTTL for prototype capabilities.
@@ -433,6 +439,15 @@ func (s *Store) PutEnvelope(ctx context.Context, mailboxID, deliveryID, hpkeEnc,
 	}
 	if queued >= MaxMailboxQueue {
 		return nil, ErrMailboxFull
+	}
+	if queued >= mailboxBytesFrom {
+		var size int64
+		if err := tx.QueryRowContext(ctx, `SELECT SUM(LENGTH(ciphertext) + LENGTH(hpke_enc)) FROM queued_envelopes WHERE mailbox_id = ?`, mailboxID).Scan(&size); err != nil {
+			return nil, err
+		}
+		if size+int64(len(ciphertext)+len(hpkeEnc)) > MaxMailboxBytes {
+			return nil, ErrMailboxFull
+		}
 	}
 	var seq int64
 	err = tx.QueryRowContext(ctx,

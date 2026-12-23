@@ -222,7 +222,8 @@ nada y lo explica. En su lugar, actualízalo así:
    ```
 
 3. Compara la Quadlet nueva del relay con la instalada. Solo deben cambiar las
-   líneas de la imagen y la revisión; si cambia algo más, detente y revísalo.
+   líneas de la imagen y la revisión, y aparecer `-max-conns-per-addr=32` en
+   `Exec` si vienes de `d2417aa` o anterior; si cambia algo más, detente y revísalo.
    Conserva la instalada como `.container.previous`, instala la nueva con modo
    0600, ejecuta `systemctl --user daemon-reload` y reinicia solo el servicio
    del realm. El proxy y el conector siguen en marcha.

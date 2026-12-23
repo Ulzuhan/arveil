@@ -194,7 +194,8 @@ so. Update it this way instead:
    ```
 
 3. Compare the new relay Quadlet with the installed one. Only the image and
-   revision lines should differ; if anything else changed, stop and review
+   revision lines should differ, plus `-max-conns-per-addr=32` in `Exec` when
+   coming from `d2417aa` or earlier; if anything else changed, stop and review
    it. Keep the installed unit as `.container.previous`, install the new one
    with mode 0600, then run `systemctl --user daemon-reload` and restart only
    the realm's service. The proxy and the connector keep running.

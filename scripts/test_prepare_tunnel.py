@@ -29,6 +29,7 @@ class TunnelTests(unittest.TestCase):
         self.assertIn("PublishPort=127.0.0.1:8449:8447", files["arveil-staging.container"])
         self.assertIn("-admin-listen=127.0.0.1:9090", files["arveil-staging.container"])
         self.assertIn("-advertise=public=wss://relay.example.org/v1/channel,tailnet=", files["arveil-staging.container"])
+        self.assertIn(" -max-conns-per-addr=32 -trust-forwarded-for=true ", files["arveil-staging.container"])
         self.assertNotIn("@", files["arveil-staging.container"])
 
     def test_header_trust_is_scoped_to_the_connector_listener(self):

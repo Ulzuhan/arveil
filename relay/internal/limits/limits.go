@@ -34,9 +34,11 @@ func Default() Config {
 	return Config{
 		InvitationsPerAddr: 120,
 		MaxTotal:           256,
-		MaxPerAddr:         8,
-		PairingsPerAddr:    4,
-		PairingWindow:      10 * time.Minute,
+		// A household keeps a connection per open app and one more per
+		// device with background notices, all from one address.
+		MaxPerAddr:      32,
+		PairingsPerAddr: 4,
+		PairingWindow:   10 * time.Minute,
 	}
 }
 

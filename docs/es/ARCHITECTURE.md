@@ -103,6 +103,7 @@ Valores iniciales propuestos para prototipo, configurables y sujetos a pruebas:
 | TTL de sobres | 30 días | Un dispositivo ausente más tiempo puede requerir reingreso |
 | Retención tras ACK | Borrado lógico inmediato; limpieza asíncrona | No equivale a borrado físico de backups/SSD |
 | Tamaño máximo de sobre | 256 KiB, tras padding | Los adjuntos van fuera de la cola |
+| Cola por mailbox | 4.000 sobres y 256 MiB | Los siguientes se rechazan con 429 y el remitente los conserva |
 | Página máxima de sobres | 100 sobres o 520 KiB, lo que llegue antes | Una página cabe siempre en un marco y trae al menos un sobre si hay alguno esperando |
 | Archivo máximo | 25 MiB | Límite aplicado antes y durante la carga |
 | TTL de blobs | 30 días desde carga completa | El historial remoto no garantiza adjuntos permanentes |

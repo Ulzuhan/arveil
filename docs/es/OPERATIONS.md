@@ -105,10 +105,12 @@ Los logs son deliberadamente escuetos. Un rechazo dice que saltó un límite, no
 Las cuotas que importan para el almacenamiento son por mailbox y por identidad, y solo aplican cuando alguien ya es miembro. La cita de emparejamiento es lo único que puede tocar un desconocido, así que tiene sus propios topes:
 
 ```
--max-conns 256 -max-conns-per-addr 8 -max-pairings-per-addr 4 -pairing-window 10m
+-max-conns 256 -max-conns-per-addr 32 -max-pairings-per-addr 4 -pairing-window 10m
 ```
 
-Pon `-max-conns-per-addr` por encima del número de dispositivos de una casa, o la gente detrás de la misma dirección se rechazará entre sí.
+Son los valores por defecto. Pon `-max-conns-per-addr` por encima de lo que necesita una casa, o la gente detrás de la misma dirección se rechazará entre sí: cada dispositivo mantiene una conexión con la aplicación abierta y, con los avisos en segundo plano, otra durante todo el día.
+
+Un buzón guarda como máximo 4.000 sobres y 256 MiB en espera para un dispositivo. A partir de ahí, los nuevos se rechazan con 429 y el remitente los conserva, hasta que el dispositivo lee su correo o caducan los más antiguos.
 
 Una cita rechazada, por el límite por dirección o por el tope global, se responde con 429. La app dice entonces que el servidor está limitando los intentos de vinculación desde esa red y que hay que esperar hasta diez minutos antes de generar otro código, porque un reintento dentro de la ventana se rechaza igual. Ese texto supone el `-pairing-window` por defecto; mantenlo en 10m o menos, o avisa a tus usuarios. Quienes salen por una misma dirección, como una casa o la dirección compartida de un operador móvil, comparten el cupo por dirección. Los demás 429 (un mailbox lleno, la cuota de blobs) llegan a la app como un límite alcanzado, no como datos incorrectos.
 
@@ -183,7 +185,7 @@ Antes de migrar, el relay copia la base tal como estaba en `realm.db.pre-v7`, de
 
 El esquema 6 del relay numera la cola de sobres por buzón y redondea las horas guardadas (parte 1 de la [ADR-015](adr/ADR-015-delivery-metadata-and-anonymous-sender.md)). Los clientes conservan sus cursores y no necesitan actualizarse. Un relay anterior al esquema 6 rechaza la base migrada; volver atrás significa restaurar la copia hecha antes de actualizar y perder lo que llegó después.
 
-El esquema 7 del relay añade las claves de vigilancia de los avisos de actividad ([ADR-014](adr/ADR-014-relay-activity-notices.md)). Una sesión suscrita a avisos sigue abierta mientras el dispositivo la quiera; `-watch-idle` (diez minutos por defecto) cierra la que deja de enviar pings. Cada sesión así cuenta para `-max-conns` y `-max-conns-per-addr` (8 por defecto): varios móviles que llegan a una ruta pública desde la misma dirección de casa pueden necesitar un límite mayor. `/metrics` informa de `arveil_activity_subscriptions` y `arveil_activity_notices_total`.
+El esquema 7 del relay añade las claves de vigilancia de los avisos de actividad ([ADR-014](adr/ADR-014-relay-activity-notices.md)). Una sesión suscrita a avisos sigue abierta mientras el dispositivo la quiera; `-watch-idle` (diez minutos por defecto) cierra la que deja de enviar pings. Cada sesión así cuenta para `-max-conns` y `-max-conns-per-addr` (32 por defecto). `/metrics` informa de `arveil_activity_subscriptions` y `arveil_activity_notices_total`.
 
 ## Despliegue de invitaciones personales
 

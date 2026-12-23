@@ -102,10 +102,12 @@ Logs are deliberately terse. A refusal says a limit bit, not which address hit i
 The quotas that matter for storage are per mailbox and per identity, and they only bind once somebody is a member. The pairing rendezvous is the one thing a stranger can touch, so it has its own bounds:
 
 ```
--max-conns 256 -max-conns-per-addr 8 -max-pairings-per-addr 4 -pairing-window 10m
+-max-conns 256 -max-conns-per-addr 32 -max-pairings-per-addr 4 -pairing-window 10m
 ```
 
-Set `-max-conns-per-addr` above the number of devices one household has, or people behind the same address will refuse each other.
+These are the defaults. Set `-max-conns-per-addr` above what one household needs, or people behind the same address will refuse each other: each device holds one connection while the app is open and, with background notices, another one all day.
+
+A mailbox holds at most 4,000 envelopes and 256 MiB waiting for one device. Beyond that, new ones are refused with 429 and the sender keeps them, until the device reads its mail or the oldest expire.
 
 A refused rendezvous, by the per-address limit or the global cap, is answered with 429. The app then says the server is limiting pairing attempts from that network and to wait up to ten minutes before generating another code, since a retry inside the window is refused the same way. That wording assumes the default `-pairing-window`; keep it at 10m or less, or tell your users. People behind one address, such as a household or a mobile carrier's shared address, share the per-address budget. Other 429s (a full mailbox, the blob quota) reach the app as a limit reached, not as bad data.
 
@@ -177,7 +179,7 @@ Before a migration, the relay copies the database as it was to `realm.db.pre-v7`
 
 Relay schema 6 renumbers the envelope queue per mailbox and rounds stored times ([ADR-015](adr/ADR-015-delivery-metadata-and-anonymous-sender.md) part 1). Clients keep their cursors and need no update. A relay older than schema 6 refuses the migrated database; going back means restoring the backup taken before the upgrade, and losing what arrived since.
 
-Relay schema 7 adds watch keys for activity notices ([ADR-014](adr/ADR-014-relay-activity-notices.md)). A session subscribed to notices stays open while the device wants it; `-watch-idle` (ten minutes by default) closes one that stops pinging. Each such session counts against `-max-conns` and `-max-conns-per-addr` (8 by default): several phones reaching a public route from behind one home address may need a higher limit. `/metrics` reports `arveil_activity_subscriptions` and `arveil_activity_notices_total`.
+Relay schema 7 adds watch keys for activity notices ([ADR-014](adr/ADR-014-relay-activity-notices.md)). A session subscribed to notices stays open while the device wants it; `-watch-idle` (ten minutes by default) closes one that stops pinging. Each such session counts against `-max-conns` and `-max-conns-per-addr` (32 by default). `/metrics` reports `arveil_activity_subscriptions` and `arveil_activity_notices_total`.
 
 ## Personal invitation rollout
 
