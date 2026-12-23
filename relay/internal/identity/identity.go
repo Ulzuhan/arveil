@@ -27,19 +27,24 @@ const (
 	CredentialVersion uint8 = 1
 	ManifestVersion   uint8 = 1
 
+	DeviceIDBytes  = 16
+	PublicKeyBytes = 32
+
 	UseMLSLeaf   uint8 = 0b001
 	UseTransport uint8 = 0b010
 	UseEnvelope  uint8 = 0b100
 )
 
 var (
-	ErrBadSignature   = errors.New("identity: bad signature")
-	ErrWrongContext   = errors.New("identity: wrong context")
-	ErrVersion        = errors.New("identity: unsupported version")
-	ErrNotValidNow    = errors.New("identity: credential not valid now")
-	ErrIdentityID     = errors.New("identity: manifest identity id does not match the root")
-	ErrTransportKey   = errors.New("identity: credential transport key does not match the session")
-	ErrNoTransportUse = errors.New("identity: credential does not allow transport use")
+	ErrBadSignature = errors.New("identity: bad signature")
+	ErrWrongContext = errors.New("identity: wrong context")
+	ErrVersion      = errors.New("identity: unsupported version")
+	// ErrCredentialShape reports a device id or a key of the wrong size.
+	ErrCredentialShape = errors.New("identity: credential field of the wrong size")
+	ErrNotValidNow     = errors.New("identity: credential not valid now")
+	ErrIdentityID      = errors.New("identity: manifest identity id does not match the root")
+	ErrTransportKey    = errors.New("identity: credential transport key does not match the session")
+	ErrNoTransportUse  = errors.New("identity: credential does not allow transport use")
 )
 
 type SignedObject struct {
@@ -115,7 +120,7 @@ type VerifiedCredential struct {
 }
 
 // VerifyCredential reads the root from the body, checks the signature against
-// it and the validity window at `now` (Unix seconds).
+// it, the size of every field and the validity window at `now` (Unix seconds).
 func VerifyCredential(signed []byte, now uint64) (*VerifiedCredential, error) {
 	var so SignedObject
 	if err := cbor.Unmarshal(signed, &so); err != nil {
@@ -127,6 +132,10 @@ func VerifyCredential(signed []byte, now uint64) (*VerifiedCredential, error) {
 	}
 	if c.Version != CredentialVersion {
 		return nil, ErrVersion
+	}
+	if len(c.DeviceID) != DeviceIDBytes || len(c.MLSSignaturePublicKey) != PublicKeyBytes ||
+		len(c.TransportNoisePublicKey) != PublicKeyBytes || len(c.EnvelopeHPKEPublicKey) != PublicKeyBytes {
+		return nil, ErrCredentialShape
 	}
 	root := ed25519.PublicKey(c.IdentityRootPublicKey)
 	if _, err := open(signed, CredentialContext, root); err != nil {

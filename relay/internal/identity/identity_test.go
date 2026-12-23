@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"testing"
+
+	"github.com/fxamacker/cbor/v2"
 )
 
 // Vectors produced by arveil-core (examples/dump_vectors.rs, fixed keys).
@@ -64,5 +67,46 @@ func TestCredentialAndManifestFromArveilCore(t *testing.T) {
 	other, _, _ := ed25519.GenerateKey(nil)
 	if _, err := VerifyManifest(man, other); err == nil {
 		t.Fatal("manifest verified with another root")
+	}
+}
+
+func TestACredentialFieldOfTheWrongSizeIsRefused(t *testing.T) {
+	public, root, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := func(n int) []byte { return bytes.Repeat([]byte{7}, n) }
+	verify := func(change func(*DeviceCredential)) error {
+		c := DeviceCredential{Version: CredentialVersion, IdentityRootPublicKey: public, DeviceID: key(16),
+			MLSSignaturePublicKey: key(32), TransportNoisePublicKey: key(32), EnvelopeHPKEPublicKey: key(32),
+			Validity: Validity{NotAfter: 100}, AllowedUses: UseTransport}
+		change(&c)
+		body, err := cbor.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := cbor.Marshal(SignedObject{Context: CredentialContext, Body: body,
+			Signature: ed25519.Sign(root, SigningInput(CredentialContext, body))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = VerifyCredential(signed, 50)
+		return err
+	}
+	if err := verify(func(*DeviceCredential) {}); err != nil {
+		t.Fatalf("a well-formed credential is refused: %v", err)
+	}
+	for name, change := range map[string]func(*DeviceCredential){
+		"no device id":      func(c *DeviceCredential) { c.DeviceID = nil },
+		"short device id":   func(c *DeviceCredential) { c.DeviceID = key(1) },
+		"long device id":    func(c *DeviceCredential) { c.DeviceID = key(17) },
+		"MLS key":           func(c *DeviceCredential) { c.MLSSignaturePublicKey = key(31) },
+		"transport key":     func(c *DeviceCredential) { c.TransportNoisePublicKey = key(31) },
+		"envelope key":      func(c *DeviceCredential) { c.EnvelopeHPKEPublicKey = key(31) },
+		"long envelope key": func(c *DeviceCredential) { c.EnvelopeHPKEPublicKey = key(33) },
+	} {
+		if err := verify(change); !errors.Is(err, ErrCredentialShape) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
