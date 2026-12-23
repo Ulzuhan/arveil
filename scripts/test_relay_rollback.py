@@ -45,6 +45,8 @@ def exercise(previous, new, legacy, cli, scratch):
         out = run(legacy, "chat", "sync", "--data-dir", profile, bootstrap)
         require(out.count("message: ") == len(texts) and all(f"message: {text}" in out for text in texts),
                 f"{step}: expected {texts} and nothing else")
+        require("endpoint list: refused" not in out, f"{step}: the relay's endpoint list was refused")
+        return out
 
     @contextmanager
     def turn(binary, directory, before, step):
@@ -94,7 +96,8 @@ def exercise(previous, new, legacy, cli, scratch):
     time.sleep(1)  # Numbering follows the clock in seconds, and this script restores within one.
     with turn(new, restored, state(realm), step):
         send(alice, "after the restore")
-        receive(bob, step, "after the restore")
+        out = receive(bob, step, "after the restore")
+        require("endpoint list: sequence" in out, f"{step}: the new endpoint list was not taken")
     print("PASS: one data directory through both relays and back, queued messages, watch notice, restore")
 
 

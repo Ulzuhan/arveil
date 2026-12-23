@@ -26,6 +26,13 @@ fn remove_fault(f: &Fixture, name: &str) {
         .execute_batch("DROP TRIGGER invitation_test_fault")
         .unwrap();
 }
+/// The sequence of the last endpoint list the guest accepted.
+fn accepted_list(f: &Fixture) -> i64 {
+    profile_db(f, "guest")
+        .lock()
+        .query_row("SELECT endpoint_sequence FROM realm", [], |r| r.get(0))
+        .unwrap()
+}
 fn restart(f: &mut Fixture) {
     f.stop();
     f.start();
@@ -476,14 +483,24 @@ fn backup_restores_invitation_receipts_owner_policy_and_undelivered_chat() {
         !refusal.status.success(),
         "restore must never overwrite a realm"
     );
-    // A client can have seen newer signed endpoints after this backup.
-    restart(&mut f);
-    restart(&mut f);
+    // Lists are numbered from the clock, so a restored relay is normally ahead
+    // of its clients. Not after a relay whose clock was an hour fast.
+    let counter = f.path.join("realm/server-secrets/endpoint-sequence");
+    let started: i64 = fs::read_to_string(&counter)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    f.stop();
+    fs::write(&counter, (started + 3600).to_string()).unwrap();
+    f.start();
     let guest = f.profile("guest");
     guest.sync(&f.bootstrap).unwrap();
     guest.close();
     drop(guest);
-    let sequence = fs::read(f.path.join("realm/server-secrets/endpoint-sequence")).unwrap();
+    let known = accepted_list(&f);
+    assert_eq!(known, started + 3601);
+    let sequence = fs::read(&counter).unwrap();
     f.stop();
     fs::rename(f.path.join("realm"), f.path.join("realm-before-restore")).unwrap();
     f.command("restore", &["-in", archive.to_str().unwrap()]);
@@ -497,14 +514,7 @@ fn backup_restores_invitation_receipts_owner_policy_and_undelivered_chat() {
             .iter()
             .any(|c| matches!(c, arveil_app::StateChange::EndpointListRejected { .. }))
     );
-    assert_eq!(
-        profile_db(&f, "guest")
-            .lock()
-            .query_row("SELECT endpoint_sequence FROM realm", [], |r| r
-                .get::<_, i64>(0))
-            .unwrap(),
-        3
-    );
+    assert_eq!(accepted_list(&f), known);
     guest.close();
     drop(guest);
     f.stop();
@@ -521,11 +531,7 @@ fn backup_restores_invitation_receipts_owner_policy_and_undelivered_chat() {
             .unwrap()
         );
     }
-    fs::write(
-        f.path.join("realm/server-secrets/endpoint-sequence"),
-        sequence,
-    )
-    .unwrap();
+    fs::write(&counter, sequence).unwrap();
     f.start();
     let guest = f.profile("guest");
     let refreshed = guest.sync(&f.bootstrap).unwrap();
@@ -535,14 +541,7 @@ fn backup_restores_invitation_receipts_owner_policy_and_undelivered_chat() {
             .iter()
             .any(|c| matches!(c, arveil_app::StateChange::EndpointListRejected { .. }))
     );
-    assert_eq!(
-        profile_db(&f, "guest")
-            .lock()
-            .query_row("SELECT endpoint_sequence FROM realm", [], |r| r
-                .get::<_, i64>(0))
-            .unwrap(),
-        4
-    );
+    assert_eq!(accepted_list(&f), known + 1);
     guest.close();
     drop(guest);
     assert_eq!(
