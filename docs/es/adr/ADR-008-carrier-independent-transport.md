@@ -37,7 +37,7 @@ El protocolo, por tanto, no era independiente del transporte. Esta decisión cor
 | Autorización | Tras el handshake, el realm comprueba que la clave estática pertenece a una credencial activa de un miembro; si no, cierra. Las capabilities de mailbox y blob se presentan como campos de frame |
 | Frames | CBOR determinista, con `frame_id` para correlación, límites de tamaño antes de decodificar y respuestas explícitas. Los mensajes Noise tienen un máximo de 65 535 bytes; los frames mayores se fragmentan y se reensamblan con límite acotado |
 | Ciclo de vida | Sesión = conexión. Reconectar implica nuevo handshake; los cursores durables de mailbox permiten reanudar. Keepalive periódico para intermediarios que cierran conexiones inactivas |
-| Rotación | La clave Noise del realm rota publicando una lista nueva; la anterior se acepta durante una ventana acotada. La clave del dispositivo rota mediante credencial nueva firmada por la raíz |
+| Rotación | Por diseño, la clave Noise del realm rota publicando una lista nueva y la anterior se acepta durante una ventana acotada. **No implementado todavía:** hasta entonces no hay que sustituir la clave. La clave del dispositivo rota mediante credencial nueva firmada por la raíz |
 | Carrier | WebSocket en V1. Un carrier HTTP de sondeo para redes que bloquean WebSocket queda como posibilidad futura, transportando los mismos frames |
 
 ## Qué ve cada intermediario con este diseño

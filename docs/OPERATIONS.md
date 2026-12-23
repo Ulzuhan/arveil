@@ -68,11 +68,13 @@ The channel is carrier independent ([ADR-008](adr/ADR-008-carrier-independent-tr
 | Cloudflare Tunnel | `cloudflared tunnel run` pointing at a local proxy, advertised as `public=wss://realm.example.org/v1/channel`; follow [the tunnel recipe](TUNNEL.md) | Cloudflare sees connection metadata and terminates TLS; it sees opaque frames, never content |
 | TLS by the relay | `-tls-cert cert.pem -tls-key key.pem`, advertised as `wss://` | You own certificate renewal, and the port is exposed directly. It speaks HTTP/1.1 only. With v0.2.0, let a proxy terminate TLS instead |
 
-Advertise several and clients try them in order, skipping the ones that do not answer:
+Advertise several and clients try them in order, skipping the ones that do not answer. Put `public` first when there is one:
 
 ```
-arveil-relay -advertise "lan=ws://192.0.2.10:8447/v1/channel,public=wss://realm.example.org/v1/channel"
+arveil-relay -advertise "public=wss://realm.example.org/v1/channel,lan=ws://192.0.2.10:8447/v1/channel"
 ```
+
+The first one is the only address written into invitations, contact cards and pairing codes, so with `lan` first they work only inside the house. The price is that devices at home try the public route first too.
 
 Behind a proxy every connection appears to come from the proxy, so the per-address limits stop separating people. Turn on `-trust-forwarded-for` **only** if every connection reaches the relay through a proxy you trust. The relay then reads the last `X-Forwarded-For` entry, the one that proxy added, and ignores what a client wrote before it; a client that can reach the relay without that proxy could still name its own address. For the limits, IPv6 addresses are grouped by /64, since one client usually holds a whole /64. For Cloudflare Tunnel, follow [the tunnel recipe](TUNNEL.md), which keeps the public entry and a tailnet entry apart.
 
@@ -122,6 +124,8 @@ arveil-relay backup -data-dir /var/lib/arveil -out /backups/arveil-$(date +%F).t
 The archive holds the realm's private keys. Encrypt it and keep it somewhere the realm cannot reach, so that whoever takes the machine does not take the backups with it.
 
 `backup` checks the archive it has just written and fails if the database or either realm key is missing; `restore` refuses such an archive. The relay creates those keys on its first start only. If one is missing later, it does not start, because a new key would lock out every device: restore the file from a backup.
+
+**Never replace `realm-signing.key` or `realm-noise.key`**, not even as a precaution. Clients recognise the realm by them, and changing the Noise key without locking every device out is not implemented yet. If one leaks, whoever has it can pose as your realm on the network, though not read messages. The way out is a new realm: start with an empty data directory and set up every device again.
 
 Restoring goes into a new directory and never over a live one, because mixing two states would roll back revocations:
 

@@ -35,7 +35,7 @@ DeviceCredential {
 
 RealmEndpointList {               # signed by the realm signing key
   version, realm_id, sequence, realm_noise_public_key,
-  previous_noise_public_key_valid_until,
+  previous_noise_public_key_valid_until,   # not implemented yet
   endpoints[{ kind: lan | tailnet | public | admin,
               url, priority, valid_until }],
   realm_signature

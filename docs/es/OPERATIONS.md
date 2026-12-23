@@ -71,11 +71,13 @@ El canal es independiente del portador ([ADR-008](adr/ADR-008-carrier-independen
 | Túnel de Cloudflare | `cloudflared tunnel run` apuntando a un proxy local, anunciado como `public=wss://realm.example.org/v1/channel`; sigue [la receta del túnel](TUNNEL.md) | Cloudflare ve metadatos de conexión y termina TLS; ve tramas opacas, nunca contenido |
 | TLS en el relay | `-tls-cert cert.pem -tls-key key.pem`, anunciado como `wss://` | La renovación del certificado es tuya, y el puerto queda expuesto directamente. Solo habla HTTP/1.1. Con v0.2.0, deja que un proxy termine el TLS |
 
-Anuncia varios y los clientes los prueban en orden, saltándose los que no contestan:
+Anuncia varios y los clientes los prueban en orden, saltándose los que no contestan. Pon `public` primero si lo hay:
 
 ```
-arveil-relay -advertise "lan=ws://192.0.2.10:8447/v1/channel,public=wss://realm.example.org/v1/channel"
+arveil-relay -advertise "public=wss://realm.example.org/v1/channel,lan=ws://192.0.2.10:8447/v1/channel"
 ```
+
+La primera es la única dirección que se escribe en las invitaciones, las tarjetas de contacto y los códigos de vinculación, así que con `lan` delante solo funcionan dentro de casa. A cambio, los dispositivos que están en casa también prueban antes la ruta pública.
 
 Detrás de un proxy todas las conexiones parecen venir del proxy, así que los límites por dirección dejan de separar a nadie. Activa `-trust-forwarded-for` **solo** si todas las conexiones llegan al relay a través de un proxy de confianza. El relay lee entonces la última entrada de `X-Forwarded-For`, la que añadió ese proxy, e ignora lo que un cliente escribiera antes; un cliente que pueda llegar al relay sin pasar por ese proxy aún podría declarar su propia dirección. Para los límites, las direcciones IPv6 se agrupan por /64, porque un cliente suele tener un /64 entero. Para el túnel de Cloudflare, sigue [la receta del túnel](TUNNEL.md), que separa la entrada pública de la de la tailnet.
 
@@ -125,6 +127,8 @@ arveil-relay backup -data-dir /var/lib/arveil -out /backups/arveil-$(date +%F).t
 El archivo contiene las claves privadas del realm. Cífralo y guárdalo donde el realm no llegue, para que quien se lleve la máquina no se lleve también las copias.
 
 `backup` comprueba el archivo que acaba de escribir y falla si falta la base o alguna de las dos claves del realm; `restore` rechaza un archivo así. El relay crea esas claves solo en su primer arranque. Si más tarde falta una, no arranca, porque una clave nueva dejaría fuera a todos los dispositivos: recupera el archivo de una copia.
+
+**No sustituyas nunca `realm-signing.key` ni `realm-noise.key`**, tampoco por precaución. Los clientes reconocen el realm por ellas, y cambiar la clave Noise sin dejar fuera a todos los dispositivos todavía no está implementado. Si se filtra una, quien la tenga puede hacerse pasar por tu realm en la red, aunque no leer mensajes. La salida es un realm nuevo: empieza con un directorio de datos vacío y vuelve a dar de alta todos los dispositivos.
 
 La restauración va a un directorio nuevo y nunca sobre uno vivo, porque mezclar dos estados haría retroceder revocaciones:
 

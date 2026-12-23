@@ -37,7 +37,7 @@ The protocol, therefore, was not transport-independent. This decision corrects t
 | Authorization | After the handshake, the realm checks that the static key belongs to an active credential of a member; if not, it closes. Mailbox and blob capabilities are presented as frame fields |
 | Frames | Deterministic CBOR, with `frame_id` for correlation, size limits before decoding and explicit responses. Noise messages have a maximum of 65,535 bytes; larger frames are fragmented and reassembled with a bounded limit |
 | Lifecycle | Session = connection. Reconnecting implies a new handshake; durable mailbox cursors allow resuming. Periodic keepalive for intermediaries that close idle connections |
-| Rotation | The realm's Noise key rotates by publishing a new list; the previous one is accepted during a bounded window. The device's key rotates via a new credential signed by the root |
+| Rotation | By design, the realm's Noise key rotates by publishing a new list and the previous one is accepted during a bounded window. **Not implemented yet:** until it is, the key must not be replaced. The device's key rotates via a new credential signed by the root |
 | Carrier | WebSocket in V1. A polling HTTP carrier for networks that block WebSocket remains a future possibility, carrying the same frames |
 
 ## What each intermediary sees with this design

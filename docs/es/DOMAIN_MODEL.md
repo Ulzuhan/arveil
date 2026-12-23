@@ -60,7 +60,7 @@ El diagrama combina entidades locales y del servidor. `CONVERSATION`, `GROUP_LEA
 | FileKey | Una clave aleatoria por archivo | Se distribuye dentro de MLS; no reutilizar entre archivos |
 | Secreto del kit / secreto del archivo | Abrir recuperación de raíz / historial | Alta entropía, separados; perderlos impide abrir cada copia |
 | Clave de firma del realm (Ed25519) | Identidad del servicio; firma listas de endpoints y clave Noise | Rotarla exige nuevo bootstrap de clientes; no cambia la raíz de usuarios |
-| Clave Noise estática del realm (X25519) | Respondedor del canal | Se rota publicando lista nueva; la anterior se acepta durante una ventana acotada |
+| Clave Noise estática del realm (X25519) | Respondedor del canal | La rotación publicando una lista nueva, con la clave anterior aceptada durante una ventana acotada, no está implementada todavía; sustituir la clave deja fuera a todos los dispositivos |
 | Certificado TLS del endpoint | Atravesar proxies y middleboxes | Opcional; WebPKI o autofirmado; no participa en la seguridad del protocolo |
 | Capabilities | Acceso limitado a mailbox/blob | Secreto revocable por alcance; guardado como hash donde sea verificable |
 
