@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/require.sh"
 DATA="$(mktemp -d)"
 PORT="${ARVEIL_P1_PORT:-18460}"
 DEAD_PORT="${ARVEIL_P1_DEAD_PORT:-18461}"
@@ -154,7 +155,7 @@ grep -q "file: photo.bin saved to" "$DATA/f2" || { cat "$DATA/f2"; fail "bob did
 cmp "$DATA/photo.bin" "$DATA/bob/downloads/photo.bin" || fail "downloaded file differs"
 BLOB_FILE="$(ls "$DATA/relay/blobs" | head -1)"
 [ -n "$BLOB_FILE" ] || fail "no blob file on the relay"
-if grep -q "$(head -c 48 "$DATA/photo.bin" | xxd -p | tr -d '\n')" <(xxd -p "$DATA/relay/blobs/$BLOB_FILE" | tr -d '\n'); then
+if need xxd "search for the file's bytes in the relay blob" && grep -q "$(head -c 48 "$DATA/photo.bin" | xxd -p | tr -d '\n')" <(xxd -p "$DATA/relay/blobs/$BLOB_FILE" | tr -d '\n'); then
   fail "plaintext bytes found in the relay blob"
 fi
 "$CLI" chat history --data-dir "$DATA/bob" > "$DATA/f3"

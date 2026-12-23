@@ -217,6 +217,8 @@ python3 scripts/test_client_conversations.py --device macos
 python3 scripts/test_client_conversations.py --device emulator-5554
 ```
 
+Repeat `--scenario` to run several in one call, each with a relay of its own.
+
 The helper starts its own loopback relay and an authenticated loopback test
 control service, creates two invitations, and drives the GUI with two temporary
 encrypted profiles and platform key storage. It saves a contact, explicitly

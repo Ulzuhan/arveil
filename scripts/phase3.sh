@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/require.sh"
 DATA="$(mktemp -d)"
 PORT="${ARVEIL_P3_PORT:-18480}"
 RELAY="$ROOT/relay/bin/arveil-relay"
@@ -177,15 +178,13 @@ approve_code "$DATA/alice" "$BOOTSTRAP" "$CODE2" "$DATA/alice.approve2" same || 
 expect_fail "$DATA/bob.approve2" "$CLI" device pair-approve --data-dir "$DATA/bob" "$BOOTSTRAP" "$CODE2" < /dev/null || fail "a second device took over a pairing already answered"
 grep -q "Someone else already answered this code" "$DATA/bob.approve2" || fail "unexpected refusal: $(cat "$DATA/bob.approve2")"
 wait "$PAIR2_PID" || fail "the second pairing did not finish"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "rendezvous inventory"; then
   sqlite3 "$DATA/relay/realm.db" 'SELECT slot, hex(data) FROM rendezvous_slots' > "$DATA/slots"
   [ -s "$DATA/slots" ] || fail "no rendezvous rows to inspect"
   for word in "arveil" "$SAS_NEW"; do
     grep -qa "$word" "$DATA/slots" && fail "'$word' is readable in a rendezvous slot"
   done
   echo "rendezvous slots hold ciphertext only"
-else
-  echo "sqlite3 not installed: rendezvous inventory skipped"
 fi
 stop_relay
 start_relay -pair-ttl 2s
@@ -326,7 +325,7 @@ grep -q "hint removed" "$DATA/alice.notifyclear" || fail "the hint was not remov
 "$CLI" chat send --data-dir "$DATA/bob" "$BOOTSTRAP2" "cuarto" > /dev/null
 sleep 1
 [ "$(wc -l < "$DATA/hints.log")" = "$LINES" ] || fail "a hint was sent after the endpoint was removed"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "removed push endpoint"; then
   [ "$(sqlite3 "$DATA/relay/realm.db" 'SELECT COUNT(*) FROM notify_hints')" = 0 ] || fail "the realm still stores an endpoint"
 fi
 
@@ -342,12 +341,12 @@ grep -q "^watch: activity 2$" "$DATA/alice.watch" && fail "a notice arrived with
 "$CLI" chat send --data-dir "$DATA/bob" "$BOOTSTRAP2" "quinto" > /dev/null
 wait_for "$DATA/alice.watch" "^watch: activity 2$"
 wait "$WATCH_PID" || fail "the watch session failed: $(cat "$DATA/alice.watch")"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "stored watch key"; then
   [ "$(sqlite3 "$DATA/relay/realm.db" 'SELECT COUNT(*) FROM watch_keys')" = 1 ] || fail "the watch key was not stored"
 fi
 "$CLI" watch clear --data-dir "$DATA/alice" "$BOOTSTRAP2" | tee "$DATA/alice.watchclear"
 grep -q "key removed" "$DATA/alice.watchclear" || fail "the watch key was not removed"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "removed watch key"; then
   [ "$(sqlite3 "$DATA/relay/realm.db" 'SELECT COUNT(*) FROM watch_keys')" = 0 ] || fail "the realm still stores a watch key"
 fi
 "$CLI" chat sync --data-dir "$DATA/alice" "$BOOTSTRAP2" > /dev/null

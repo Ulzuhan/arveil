@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/require.sh"
 DATA="$(mktemp -d)"
 PORT="${ARVEIL_INTEROP_PORT:-18447}"
 RELAY="$ROOT/relay/bin/arveil-relay"
@@ -89,7 +90,7 @@ fi
 echo "refused as expected"
 
 echo "--- relay database inventory (I-01 spot check)"
-if command -v sqlite3 >/dev/null; then
+if need sqlite3 "relay database inventory"; then
   sqlite3 "$DATA/relay/realm.db" '.tables'
   sqlite3 "$DATA/relay/realm.db" 'SELECT COUNT(*) AS memberships FROM realm_memberships; SELECT COUNT(*) AS credentials FROM device_credentials; SELECT COUNT(*) AS manifests FROM device_manifests; SELECT COUNT(*) AS mailboxes FROM mailboxes; SELECT COUNT(*) AS envelopes_left FROM queued_envelopes;'
   if sqlite3 "$DATA/relay/realm.db" 'SELECT hex(ciphertext) FROM queued_envelopes' | grep -qi "$(printf 'hola alice' | xxd -p)"; then echo "PLAINTEXT FOUND IN RELAY"; exit 1; fi

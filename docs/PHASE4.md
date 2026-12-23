@@ -33,7 +33,7 @@ Phases 0 to 3 proved the protocol and its guarantees. None of that helps if the 
 
 ## Results
 
-All acceptance rows are exercised by `scripts/phase4.sh`, which runs in CI. Two of them only run where the tools exist: the systemd unit is verified with `systemd-analyze` and the image is built and driven with `docker`, both present on the CI runner and skipped with a message elsewhere.
+All acceptance rows are exercised by `scripts/phase4.sh`, which runs in CI. Two of them only run where the tools exist: the systemd unit is verified with `systemd-analyze` and the image is built and driven with `docker`, both present on the CI runner, where a missing tool fails the run, and skipped with a message elsewhere.
 
 - **M4.1** The image builds from the repository root onto a base with no shell, and a container serves a real conversation between two clients, invites included. The compose file validates and mounts a named volume; the systemd unit passes `systemd-analyze verify` and runs as its own user under a hardened service section. [Running a realm](OPERATIONS.md) covers install, tunnels, limits, watching, backups and upgrades in both languages.
 - **M4.2** With one connection and one rendezvous allowed per address, a second connection from that address is refused and a second rendezvous answers 429. Both refusals are logged and counted, and the refusal lines name no address: the relay's own listen addresses are in the log because the operator needs them, the client's are not.
