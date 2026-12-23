@@ -136,9 +136,11 @@ func (s *Store) MailboxOwner(ctx context.Context, mailboxID []byte) (identityID,
 // notice at once, which is how a notice lost while offline is recovered.
 func (s *Store) DeviceHasMail(ctx context.Context, identityID, deviceID []byte, now time.Time) (bool, error) {
 	var has bool
-	err := s.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM queued_envelopes e JOIN mailboxes m ON m.mailbox_id = e.mailbox_id
-		 WHERE m.owner_identity = ? AND m.owner_device = ? AND e.expires_at > ?)`,
-		identityID, deviceID, now.Unix()).Scan(&has)
+	err := s.db.QueryRowContext(ctx, deviceHasMailQuery, identityID, deviceID, now.Unix()).Scan(&has)
 	return has, err
 }
+
+// The + keeps SQLite from choosing the index on expires_at, with which it
+// would go through the mail of the whole realm instead of the device's.
+const deviceHasMailQuery = `SELECT EXISTS (SELECT 1 FROM queued_envelopes e JOIN mailboxes m ON m.mailbox_id = e.mailbox_id
+	WHERE m.owner_identity = ? AND m.owner_device = ? AND +e.expires_at > ?)`

@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS queued_envelopes (
     UNIQUE (mailbox_id, seq),
     UNIQUE (mailbox_id, delivery_id)
 );
+-- For the periodic sweep, which would otherwise read every envelope to its end
+-- while holding the write lock. Earlier relays at schema 7 keep it up to date.
+CREATE INDEX IF NOT EXISTS queued_envelopes_by_expiry ON queued_envelopes(expires_at);
 `
 
 const (
@@ -507,9 +510,7 @@ func (s *Store) FetchEnvelopes(ctx context.Context, mailboxID []byte, cursor uin
 	if limit <= 0 || limit > 100 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT seq, delivery_id, hpke_enc, ciphertext FROM queued_envelopes WHERE mailbox_id = ? AND seq > ? AND expires_at > ? ORDER BY seq LIMIT ?`,
-		mailboxID, cursor, now.Unix(), limit)
+	rows, err := s.db.QueryContext(ctx, fetchQuery, mailboxID, cursor, now.Unix(), limit)
 	if err != nil {
 		return nil, cursor, err
 	}
@@ -557,9 +558,15 @@ func (s *Store) AckEnvelopes(ctx context.Context, mailboxID []byte, deliveryIDs 
 	return tx.Commit()
 }
 
+// The queue's queries that query_plan_test.go keeps an eye on.
+const (
+	fetchQuery = `SELECT seq, delivery_id, hpke_enc, ciphertext FROM queued_envelopes WHERE mailbox_id = ? AND seq > ? AND expires_at > ? ORDER BY seq LIMIT ?`
+	sweepQuery = `DELETE FROM queued_envelopes WHERE expires_at <= ?`
+)
+
 // ExpireEnvelopes removes envelopes past their TTL. Called periodically.
 func (s *Store) ExpireEnvelopes(ctx context.Context, now time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM queued_envelopes WHERE expires_at <= ?`, now.Unix())
+	res, err := s.db.ExecContext(ctx, sweepQuery, now.Unix())
 	if err != nil {
 		return 0, err
 	}
