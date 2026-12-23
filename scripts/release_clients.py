@@ -2,11 +2,12 @@
 """Prepare and publish a client release with two commands.
 
   prepare  builds (or reuses) both packages for the checked-out revision,
-           stages them, signs the update announcement and creates a draft
-           prerelease on GitHub. Nothing is public yet.
-  publish  checks the draft against the staged files, publishes it, then
-           puts the signed announcement and the download links on the
-           website, deploys it and bumps the Homebrew cask.
+           stages them and creates a draft prerelease on GitHub. Nothing is
+           public or signed yet.
+  publish  checks the draft against the staged files, signs the update
+           announcement, attaches it and publishes the release. Then it puts
+           the announcement and the download links on the website, deploys it
+           and bumps the Homebrew cask.
 
 Both commands can be run again after a failure: finished steps are checked,
 not repeated. Keys never leave this machine. package_clients.py signs the APK
@@ -36,12 +37,16 @@ CONFIG = ROOT / ".local/release.json"
 RELEASES = ROOT / ".local/releases"
 TAG = re.compile(r"clients-v(\d+\.\d+\.\d+)(?:-([a-z]+)\.(\d+))?")
 PLATFORMS = (("android", ".apk"), ("macos", ".zip"))
-GOOD_CHECKS = {"success", "skipped", "neutral"}
+# What a release needs green. Any other workflow, such as the daily check of the
+# live announcement, may fail without the code being at fault.
+REQUIRED_WORKFLOWS = ("ci.yml", "hygiene.yml")
 # An announcement lasts long enough to survive a month without the maintainer.
 # The client refuses it afterwards, which bounds how long a website can hide a
 # newer one; see ADR-010.
 VALID_DAYS = 60
 RENEW_BEFORE = timedelta(days=30)
+# What a new release's announcement must still have left when it becomes public.
+MIN_VALIDITY = timedelta(days=30)
 # The website's front end refuses Python's default User-Agent with a 403.
 AGENT = {"User-Agent": "arveil-release-check"}
 
@@ -178,14 +183,17 @@ def release_revision(requested=None):
 
 
 def checks_passed(repo, revision):
-    runs = json.loads(run(["gh", "api", f"repos/{repo}/commits/{revision}/check-runs?per_page=100"]))
-    results = runs.get("check_runs", [])
-    if not results:
-        raise ReleaseError("No CI results on this commit yet.")
-    failing = sorted({r["name"] for r in results
-                      if r.get("status") != "completed" or r.get("conclusion") not in GOOD_CHECKS})
-    if failing:
-        raise ReleaseError("CI is not green on this commit: " + ", ".join(failing[:5]))
+    """CI and hygiene ran on main for [revision] and succeeded."""
+    for workflow in REQUIRED_WORKFLOWS:
+        runs = json.loads(run(["gh", "api", f"repos/{repo}/actions/workflows/{workflow}/runs"
+                                            f"?head_sha={revision}&branch=main&event=push&per_page=1"]))
+        latest = next(iter(runs.get("workflow_runs", [])), None)
+        if latest is None:
+            raise ReleaseError(f"{workflow} has not run on this commit.")
+        if latest.get("status") != "completed":
+            raise ReleaseError(f"{workflow} has not finished on this commit.")
+        if latest.get("conclusion") != "success":
+            raise ReleaseError(f"{workflow} is not green on this commit.")
 
 
 def package_dir(version, build, platform):
@@ -318,49 +326,79 @@ def notes(tag, label, version, revision, build, android):
     return github, app
 
 
-def announcement(feed, channel, build, packages):
-    """The signed announcement for this build, if one was already written."""
-    if not feed.is_dir():
-        return None
-    for path in sorted(feed.glob(f"clients-{channel}-*.json")):
-        payload = json.loads(base64.b64decode(json.loads(path.read_text(encoding="utf-8"))["payload"]))
-        platforms = payload.get("platforms", {})
-        if all(platforms.get(f"{name}-arm64", {}).get("build") == build for name, _ in PLATFORMS):
-            for name, _ in PLATFORMS:
-                if platforms[f"{name}-arm64"].get("sha256") != sha256(packages[name][0]):
-                    raise ReleaseError(f"{shown(path)} announces other packages for build {build}.")
-            return path
-    return None
-
-
-def sign(config, channel, tag, repo, packages, app_notes, build):
-    feed = RELEASES / f"{tag}-feed"
-    existing = announcement(feed, channel, build, packages)
-    if existing:
-        return existing
+def announced(config, channel, build):
+    """The channel's ledger, if [build] may still be announced on it."""
     entries = ledger(config, channel)
     if not entries:
         raise ReleaseError(f"No {channel} announcement is recorded in the ledger; sign the first one "
                            "with scripts/client_updates.py and --sequence.")
-    # The same build again is a retry whose announcement was never written;
-    # a lower one would be refused by every app that has the higher one.
+    # A lower build would be refused by every app that has the higher one.
     if any(e.get("build", 0) > build for e in entries):
         raise ReleaseError(f"Build {build} is lower than a build already announced on {channel}.")
-    sequence = max((e.get("sequence", 0) for e in entries), default=0) + 1
-    feed.mkdir(parents=True, exist_ok=True, mode=0o700)
-    output = feed / f"clients-{channel}-{sequence}.json"
-    return sign_packages(config, tag, repo, packages, app_notes, sequence, output)
+    return entries
+
+
+def signed_receipt(entry, channel, directory):
+    """The announcement recorded as [entry]. Its file is written again in
+    [directory] if the signer stopped between the ledger and the output."""
+    receipt = directory / f"clients-{channel}-{entry['sequence']}.json"
+    if not receipt.is_file() or sha256(receipt) != entry["manifest_sha256"]:
+        signed = entry.get("signed_manifest")
+        if not isinstance(signed, str):
+            raise ReleaseError("Recover the latest signed renewal from its receipt before signing another announcement.")
+        wire = signed.encode("ascii")
+        if hashlib.sha256(wire).hexdigest() != entry["manifest_sha256"]:
+            raise ReleaseError("The renewal receipt differs from the local signing ledger.")
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        client_updates.replace_private(receipt, wire)
+    return receipt
+
+
+def recorded_offer(entries, channel, build, repo, tag, packages, *directories):
+    """The latest announcement and its payload, if it is for this build. It is
+    looked for in [directories], the last of which receives a recovered one."""
+    entry = entries[-1]
+    if entry.get("build") != build:
+        return None, None
+    name = f"clients-{channel}-{entry['sequence']}.json"
+    directory = next((d for d in directories if (d / name).is_file()), directories[-1])
+    receipt = signed_receipt(entry, channel, directory)
+    payload = feed_payload(receipt, channel)
+    for platform, _ in PLATFORMS:
+        artifact, offer = packages[platform][0], payload["platforms"].get(f"{platform}-arm64", {})
+        if offer.get("sha256") != sha256(artifact) or offer.get("url") != asset_url(repo, tag, artifact):
+            raise ReleaseError(f"{shown(receipt)} announces other packages for build {build}.")
+    return receipt, payload
+
+
+def sign_next(config, channel, tag, repo, packages, entries, directory):
+    """Sign the next sequence for the staged packages; asks for the passphrase."""
+    notes_file = RELEASES / f"{tag}-app-notes.txt"
+    if not notes_file.is_file() or "TODO" in notes_file.read_text(encoding="utf-8"):
+        raise ReleaseError(f"{shown(notes_file)} is missing or unfinished; run prepare first.")
+    sequence = entries[-1]["sequence"] + 1
+    output = directory / f"clients-{channel}-{sequence}.json"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="arveil-sign-") as work:
+        signable = {}
+        for platform, (artifact, info) in packages.items():
+            folder = package_folder(artifact, artifact.parent / f"BUILD-{platform}.json", work)
+            signable[platform] = folder / artifact.name, info
+        return sign_packages(config, tag, repo, signable, notes_file, sequence, output)
+
+
+def asset_url(repo, tag, artifact):
+    return f"https://github.com/{repo}/releases/download/{tag}/{artifact.name}"
 
 
 def sign_packages(config, tag, repo, packages, app_notes, sequence, output):
-    base = f"https://github.com/{repo}/releases"
     command = [sys.executable, str(ROOT / "scripts/client_updates.py"), "sign",
                "--key", str(config["update_key"]), "--config", str(config["update_config"]),
                "--package", str(packages["android"][0].parent), "--asset-url",
-               f"{base}/download/{tag}/{packages['android'][0].name}",
+               asset_url(repo, tag, packages["android"][0]),
                "--macos-package", str(packages["macos"][0].parent), "--macos-asset-url",
-               f"{base}/download/{tag}/{packages['macos'][0].name}",
-               "--notes", str(app_notes), "--notes-url", f"{base}/tag/{tag}",
+               asset_url(repo, tag, packages["macos"][0]),
+               "--notes", str(app_notes), "--notes-url", f"https://github.com/{repo}/releases/tag/{tag}",
                "--valid-days", str(VALID_DAYS), "--sequence", str(sequence), "--output", str(output)]
     # Interactive: the update key's passphrase is typed on this terminal.
     run(command, capture=False)
@@ -389,6 +427,19 @@ def assets_match(item, files):
     return remote == local
 
 
+def announcements(item, channel):
+    """The signed announcements attached to the release, name to digest."""
+    return {a["name"]: a.get("digest") for a in item.get("assets", [])
+            if re.fullmatch(rf"clients-{re.escape(channel)}-\d+\.json", a["name"])}
+
+
+def holds_staged(item, files, channel):
+    """Whether the release holds exactly [files] and at most one announcement."""
+    signed = announcements(item, channel)
+    others = {"assets": [a for a in item.get("assets", []) if a["name"] not in signed]}
+    return len(signed) <= 1 and assets_match(others, files)
+
+
 # --- Commands ---------------------------------------------------------------
 
 def prepare(args):
@@ -397,6 +448,7 @@ def prepare(args):
     if version != pubspec_version():
         raise ReleaseError(f"The tag says {version}; clients/flutter/pubspec.yaml says {pubspec_version()}.")
     distribution, channel = update_config(config)
+    announced(config, channel, args.build)  # Now, not after days of testing.
     revision, head = release_revision(args.revision)
     repo = repository()
     checks_passed(repo, revision)
@@ -419,21 +471,20 @@ def prepare(args):
             run(command, capture=False)
         packages[platform] = check_package(directory, platform, suffix, revision, args.build, distribution)
     staged = stage(args.tag, packages)
-    github_notes, app_notes = notes(args.tag, label, version, revision, args.build, packages["android"][1])
-    feed = sign(config, channel, args.tag, repo, packages, app_notes, args.build)
-    files = staged + [feed]
+    github_notes, _ = notes(args.tag, label, version, revision, args.build, packages["android"][1])
 
     if existing:
-        if existing.get("target_commitish") != revision or not assets_match(existing, files):
+        if existing.get("target_commitish") != revision or not holds_staged(existing, staged, channel):
             raise ReleaseError(f"A draft for {args.tag} exists with other contents; delete it on GitHub "
                                "and run prepare again.")
         url = existing["html_url"]
     else:
         run(["gh", "release", "create", args.tag, "--draft", "--prerelease", "--target", revision,
-             "--title", f"Arveil {label}", "--notes-file", str(github_notes), *map(str, files)])
+             "--title", f"Arveil {label}", "--notes-file", str(github_notes), *map(str, staged)])
         url = release(repo, args.tag)["html_url"]
     print(f"Draft ready, nothing public yet: {url}\n"
-          f"Review it, try the packages, then run: scripts/release_clients.py publish --tag {args.tag}")
+          f"Review it, try the packages, then run: scripts/release_clients.py publish --tag {args.tag}\n"
+          "publish signs the update announcement, so it asks for the update key's passphrase.")
 
 
 def staged_packages(tag):
@@ -450,6 +501,30 @@ def staged_packages(tag):
     return packages
 
 
+def places_ready(config, channel, sequence):
+    """The website and the tap can take a release, and clients that already saw
+    the website's announcement will accept [sequence]."""
+    web, tap = config.get("web"), config.get("tap")
+    if web:
+        git_ready(web["repo"])
+        current = web["repo"] / web.get("updates", "arveil/updates") / f"clients-{channel}.json"
+        if current.exists() and feed_payload(current, channel)["sequence"] >= sequence:
+            raise ReleaseError(f"The website already serves sequence {sequence} or a newer one; "
+                               "restore the sequence ledger before publishing.")
+    if tap:
+        git_ready(tap["repo"])
+
+
+def attach(item, tag, feed, channel):
+    """Leave [feed] as the draft's only announcement."""
+    signed = announcements(item, channel)
+    if signed == {feed.name: "sha256:" + sha256(feed)}:
+        return
+    for name in signed:
+        run(["gh", "release", "delete-asset", tag, name, "--yes"])
+    run(["gh", "release", "upload", tag, str(feed)])
+
+
 def publish(args):
     config = load_config()
     version, label = parse_tag(args.tag)
@@ -458,34 +533,61 @@ def publish(args):
     staged = RELEASES / args.tag
     packages = staged_packages(args.tag)
     revision, build = packages["android"][1]["revision"], packages["android"][1]["build"]
-    feed = announcement(RELEASES / f"{args.tag}-feed", channel, build, packages)
-    if feed is None:
-        raise ReleaseError(f"No signed announcement for {args.tag}; run prepare first.")
     files = [staged / name for name in (*(p[0].name for p in packages.values()), "BUILD-android.json",
-                                        "BUILD-macos.json", "SHA256SUMS-clients.txt")] + [feed]
-
+                                        "BUILD-macos.json", "SHA256SUMS-clients.txt")]
+    entries = announced(config, channel, build)
     item = release(repo, args.tag)
     if item is None:
         raise ReleaseError(f"No release for {args.tag}; run prepare first.")
-    if item.get("target_commitish") != revision or not item.get("prerelease") or not assets_match(item, files):
+    if item.get("target_commitish") != revision or not item.get("prerelease") or not holds_staged(item, files, channel):
         raise ReleaseError(f"The {args.tag} release does not match the staged files; nothing was published.")
+    feeds, renewals = RELEASES / f"{args.tag}-feed", RELEASES / f"{args.tag}-renewals"
     if item.get("draft"):
+        feed, payload = recorded_offer(entries, channel, build, repo, args.tag, packages, feeds)
+        if feed and remaining(payload) < MIN_VALIDITY:
+            feed = None
+        sequence = payload["sequence"] if feed else entries[-1]["sequence"] + 1
+        places_ready(config, channel, sequence)
         if not args.yes:
             if not sys.stdin.isatty():
                 raise ReleaseError("Confirm on a terminal, or pass --yes once the draft is reviewed.")
             if input(f"Publish {args.tag}? It cannot be changed afterwards. "
                      "Type the tag to confirm: ").strip() != args.tag:
                 raise ReleaseError("Not confirmed; nothing was published.")
+        if feed is None:
+            feed = sign_next(config, channel, args.tag, repo, packages, entries, feeds)
+        attach(item, args.tag, feed, channel)
+        item = release(repo, args.tag)
+        # The release cannot be changed once public, so everything it needs is
+        # in place, and still valid, before this line.
+        if not item or not item.get("draft") or not assets_match(item, files + [feed]):
+            raise ReleaseError(f"The {args.tag} draft does not hold the staged files and the announcement; "
+                               "nothing was published.")
+        if remaining(feed_payload(feed, channel)) < MIN_VALIDITY:
+            raise ReleaseError("The signed announcement does not last long enough; nothing was published.")
         run(["gh", "release", "edit", args.tag, "--draft=false"])
         item = release(repo, args.tag)
+        published = item and assets_match(item, files + [feed])
+    else:
+        known = {"sha256:" + e["manifest_sha256"] for e in entries if "manifest_sha256" in e}
+        signed = announcements(item, channel)
+        published = signed and set(signed.values()) <= known
+        feed = None
     tag_commit = run(["git", "ls-remote", "origin", f"refs/tags/{args.tag}"]).split("\t")[0]
-    if item.get("draft") or tag_commit != revision or not assets_match(item, files):
+    if not published or item.get("draft") or tag_commit != revision:
         raise ReleaseError(f"{args.tag} is not published as prepared; check it on GitHub.")
+    if feed is None:
+        feed, payload = recorded_offer(entries, channel, build, repo, args.tag, packages, feeds, renewals)
+        if feed is None:
+            raise ReleaseError("The ledger has no announcement for this build; restore it from a backup.")
+        if remaining(payload) <= timedelta(0):
+            # The immutable release keeps its own announcement; the website serves this one.
+            feed = sign_next(config, channel, args.tag, repo, packages, entries, renewals)
     print(f"Published {item['html_url']}")
 
     web = config.get("web")
     if web:
-        publish_web(web, feed, channel, label, repo, args.tag, packages)
+        publish_web(web, feed, channel, label, repo, args.tag, packages, archive=feed.parent == renewals)
     tap = config.get("tap")
     if tap:
         bump_cask(tap, args.tag, version, build, packages["macos"][0])
@@ -560,7 +662,7 @@ def renew_current(config, web, tag, work):
             directory = published_package(repo, tag, platform, suffix, offer, digests, work)
         artifact, info = check_package(directory, platform, suffix, item["target_commitish"], build, distribution)
         digest = sha256(artifact)
-        url = f"https://github.com/{repo}/releases/download/{tag}/{artifact.name}"
+        url = asset_url(repo, tag, artifact)
         if (digests.get(artifact.name) != "sha256:" + digest or offer["sha256"] != digest
                 or digests.get(f"BUILD-{platform}.json") != "sha256:" + sha256(directory / "BUILD.json")
                 or offer["url"] != url or offer["build"] != build or offer["size"] != artifact.stat().st_size):
@@ -568,21 +670,12 @@ def renew_current(config, web, tag, work):
         packages[platform] = artifact, info
     latest = entries[-1]
     if latest["build"] != build:
-        raise ReleaseError("A different build was signed more recently; reconcile the release first.")
+        raise ReleaseError(f"Build {latest['build']} was signed after the published build {build}; "
+                           "finish its publish first.")
     directory = RELEASES / f"{tag}-renewals"
     feed = None
     if latest["sequence"] > current["sequence"]:
-        candidate = directory / f"clients-{channel}-{latest['sequence']}.json"
-        if not candidate.is_file() or sha256(candidate) != latest["manifest_sha256"]:
-            # A signer can stop after committing the ledger but before completing the output file.
-            receipt = latest.get("signed_manifest")
-            if not isinstance(receipt, str):
-                raise ReleaseError("Recover the latest signed renewal from its receipt before signing another announcement.")
-            wire = receipt.encode("ascii")
-            if hashlib.sha256(wire).hexdigest() != latest["manifest_sha256"]:
-                raise ReleaseError("The renewal receipt differs from the local signing ledger.")
-            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            client_updates.replace_private(candidate, wire)
+        candidate = signed_receipt(latest, channel, directory)
         previous = feed_payload(candidate, channel)
         if previous["platforms"] != current["platforms"]:
             raise ReleaseError("The latest signed announcement offers a different release.")
@@ -759,7 +852,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
-    first = commands.add_parser("prepare", help="build, stage, sign and create a draft prerelease")
+    first = commands.add_parser("prepare", help="build, stage and create a draft prerelease")
     first.add_argument("--tag", required=True, help="for example clients-v0.1.0-beta.3")
     first.add_argument("--build", type=int, required=True, help="higher than every build already announced")
     first.add_argument("--revision", help="an earlier commit on origin/main whose packages are already built "
@@ -768,7 +861,7 @@ def main():
     renewal = commands.add_parser("renew", help="renew the current signed offer for an existing release")
     renewal.add_argument("--tag", required=True)
     renewal.set_defaults(action=renew)
-    second = commands.add_parser("publish", help="publish the draft, then the website and the cask")
+    second = commands.add_parser("publish", help="sign the announcement and publish the draft, then the website and the cask")
     second.add_argument("--tag", required=True)
     second.add_argument("--yes", action="store_true", help="do not ask to type the tag before publishing")
     second.set_defaults(action=publish)

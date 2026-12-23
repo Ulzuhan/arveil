@@ -125,23 +125,35 @@ python3 scripts/release_clients.py publish --tag clients-v0.1.0-beta.3
 ```
 
 **`prepare`** creates a draft on GitHub and publishes nothing. It:
-- requires a commit on `origin/main` with every CI check green;
+- requires a commit on `origin/main` whose `CI` and `Repository hygiene` runs passed; other workflows, such as the daily check of the live announcement, do not count;
+- refuses a build number lower than one already announced;
 - builds both packages, or reuses the ones already built for that commit;
 - stages them with `SHA256SUMS-clients.txt`;
 - writes release-note templates, which must lose every `TODO`;
-- signs the announcement with the next sequence;
-- creates a draft prerelease, targeted at that exact commit, holding the packages, their metadata and the announcement.
+- creates a draft prerelease, targeted at that exact commit, holding the packages and their metadata.
+
+Nothing is signed yet, so the offer for the current build can still be renewed
+while you test the draft.
 
 `--revision` releases an earlier commit on `origin/main` whose packages were
 already built and tested, without rebuilding them.
 
-**`publish`** checks that the draft still holds exactly the staged bytes. It
-asks you to type the tag, then publishes the release, which is immutable. After
-that it:
+**`publish`** makes the release public only when everything it needs is in place,
+because it cannot be changed afterwards. In this order, it:
+- checks that the draft still holds exactly the staged bytes;
+- checks that the website and tap checkouts are clean and up to date, and that the next sequence is higher than the one the website serves;
+- asks you to type the tag;
+- signs the announcement with the next sequence, which asks for the update key's passphrase, or reuses the one from an earlier run if it has at least 30 days left;
+- attaches the announcement to the draft, checks every file again and publishes the release.
+
+After that it:
 - copies the announcement to the website and regenerates its download links and fixed `/download/…` redirects;
 - pushes and deploys the website, then checks that it serves the new announcement and redirects;
 - runs Lighthouse;
 - bumps the Homebrew cask.
+
+If the release is already public and its announcement expired before the website
+was updated, `publish` signs a new sequence for the website only.
 
 The operator settings live in the ignored `.local/release.json`. The website
 and tap sections are optional:

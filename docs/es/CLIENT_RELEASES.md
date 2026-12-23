@@ -123,23 +123,35 @@ python3 scripts/release_clients.py publish --tag clients-v0.1.0-beta.3
 ```
 
 **`prepare`** crea un borrador en GitHub y no publica nada:
-- exige un commit en `origin/main` con todos los checks de CI en verde;
+- exige un commit de `origin/main` cuyas ejecuciones de `CI` y `Repository hygiene` hayan terminado bien; otros workflows, como la comprobación diaria del anuncio publicado, no cuentan;
+- rechaza un número de compilación menor que uno ya anunciado;
 - compila los dos paquetes, o reutiliza los ya compilados para ese commit;
 - los prepara con `SHA256SUMS-clients.txt`;
 - escribe plantillas de notas, que no deben conservar ningún `TODO`;
-- firma el anuncio con la siguiente secuencia;
-- crea una prerelease en borrador, apuntada a ese commit exacto, con los paquetes, sus metadatos y el anuncio.
+- crea una prerelease en borrador, apuntada a ese commit exacto, con los paquetes y sus metadatos.
+
+Todavía no firma nada, así que la oferta de la compilación actual se puede
+renovar mientras pruebas el borrador.
 
 `--revision` publica un commit anterior de `origin/main` cuyos paquetes ya
 están compilados y probados, sin volver a compilarlos.
 
-**`publish`** comprueba que el borrador conserva exactamente los bytes
-preparados. Te pide teclear el tag y publica la release, que es inmutable.
+**`publish`** solo hace pública la release cuando todo lo que necesita está en su
+sitio, porque después no se puede cambiar. En este orden:
+- comprueba que el borrador conserva exactamente los bytes preparados;
+- comprueba que las copias de la web y del tap están limpias y al día, y que la secuencia siguiente supera a la que sirve la web;
+- te pide teclear el tag;
+- firma el anuncio con la secuencia siguiente, para lo que pide la contraseña de la clave de actualizaciones, o reutiliza el de una ejecución anterior si le quedan al menos 30 días;
+- adjunta el anuncio al borrador, vuelve a comprobar todos los archivos y publica la release.
+
 Después:
 - copia el anuncio a la web y regenera sus enlaces de descarga y las redirecciones fijas `/download/…`;
 - sube y despliega la web, y comprueba que sirve el anuncio nuevo y las redirecciones;
 - pasa Lighthouse;
 - actualiza el cask de Homebrew.
+
+Si la release ya es pública y su anuncio caducó antes de actualizar la web,
+`publish` firma una secuencia nueva solo para la web.
 
 La configuración del operador vive en `.local/release.json`, ignorado por Git.
 Las secciones de la web y del tap son opcionales:
