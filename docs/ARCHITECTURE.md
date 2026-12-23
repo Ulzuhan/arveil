@@ -103,6 +103,7 @@ Proposed initial values for the prototype, configurable and subject to testing:
 | Envelope TTL | 30 days | A device absent for longer may require rejoin |
 | Retention after ACK | Immediate logical deletion; asynchronous cleanup | Not equivalent to physical deletion from backups/SSD |
 | Maximum envelope size | 256 KiB, after padding | Attachments go outside the queue |
+| Maximum envelope page | 100 envelopes or 520 KiB, whichever comes first | A page always fits in one frame and always holds at least one envelope if any is waiting |
 | Maximum file | 25 MiB | Limit enforced before and during upload |
 | Blob TTL | 30 days from completed upload | Remote history does not guarantee permanent attachments |
 | Future epoch wait | 1,000 envelopes or 16 MiB per group | Exceeding the limit requires resynchronization |

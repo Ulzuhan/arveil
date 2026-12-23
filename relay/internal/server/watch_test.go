@@ -123,24 +123,32 @@ func (r *watchRig) dial(key noise.DHKey) *testConn {
 	}
 	c := &testConn{t: r.t, ws: ws, ch: channel.NewChannel(tr), in: make(chan received, 16)}
 	r.t.Cleanup(func() { ws.CloseNow() })
+	ws.SetReadLimit(channel.MaxNoiseMessage)
 	go func() {
 		defer close(c.in)
+		frames := channel.NewReassembler(channel.MaxFrameBytes)
 		for {
 			_, msg, err := ws.Read(context.Background())
 			if err != nil {
 				return
 			}
-			// Single-fragment frames only in this test: open the transport
-			// by hand to see the padded length, then drop the fragment flag.
+			// Open the transport by hand, to see the padded length.
 			frag, err := tr.Open(msg)
 			if err != nil {
 				return
 			}
-			f, err := channel.Decode(frag[1:])
+			b, done, err := frames.Push(frag)
 			if err != nil {
 				return
 			}
-			c.in <- received{f, len(frag) - 1}
+			if !done {
+				continue
+			}
+			f, err := channel.Decode(b)
+			if err != nil {
+				return
+			}
+			c.in <- received{f, len(b)}
 		}
 	}()
 	return c

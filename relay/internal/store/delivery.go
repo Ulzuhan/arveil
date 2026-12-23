@@ -464,8 +464,16 @@ type Envelope struct {
 	Ciphertext []byte
 }
 
+// MaxFetchBytes bounds one page, so that it always fits in a frame however
+// long the messages are. It holds two envelopes of the largest size.
+const MaxFetchBytes = 520 * 1024
+
+// envelopeOverhead covers what encoding one envelope adds to its fields.
+const envelopeOverhead = 64
+
 // FetchEnvelopes returns up to `limit` envelopes with seq > cursor, oldest
-// first, and the cursor to continue from.
+// first, and the cursor to continue from. A page may be shorter with more
+// envelopes waiting; it is empty only when none is.
 func (s *Store) FetchEnvelopes(ctx context.Context, mailboxID []byte, cursor uint64, limit int, now time.Time) ([]Envelope, uint64, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 100
@@ -478,11 +486,16 @@ func (s *Store) FetchEnvelopes(ctx context.Context, mailboxID []byte, cursor uin
 	}
 	defer rows.Close()
 	var out []Envelope
+	var size int
 	next := cursor
 	for rows.Next() {
 		var e Envelope
 		if err := rows.Scan(&e.Seq, &e.DeliveryID, &e.HpkeEnc, &e.Ciphertext); err != nil {
 			return nil, cursor, err
+		}
+		size += len(e.Ciphertext) + len(e.HpkeEnc) + len(e.DeliveryID) + envelopeOverhead
+		if len(out) > 0 && size > MaxFetchBytes {
+			break
 		}
 		out = append(out, e)
 		next = e.Seq

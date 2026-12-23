@@ -103,6 +103,7 @@ Valores iniciales propuestos para prototipo, configurables y sujetos a pruebas:
 | TTL de sobres | 30 días | Un dispositivo ausente más tiempo puede requerir reingreso |
 | Retención tras ACK | Borrado lógico inmediato; limpieza asíncrona | No equivale a borrado físico de backups/SSD |
 | Tamaño máximo de sobre | 256 KiB, tras padding | Los adjuntos van fuera de la cola |
+| Página máxima de sobres | 100 sobres o 520 KiB, lo que llegue antes | Una página cabe siempre en un marco y trae al menos un sobre si hay alguno esperando |
 | Archivo máximo | 25 MiB | Límite aplicado antes y durante la carga |
 | TTL de blobs | 30 días desde carga completa | El historial remoto no garantiza adjuntos permanentes |
 | Espera de epoch futuro | 1.000 sobres o 16 MiB por grupo | Al superar el límite se requiere resincronización |
