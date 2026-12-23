@@ -15,7 +15,7 @@ Release and issue references reconciled November 3, 2026. The platform and chann
 | GitHub | Public prerelease, macOS ARM64 ZIP and Android ARM64 APK; uploaded hashes, build metadata and the signed announcement's sizes and hashes verified |
 | Google Play | Build 28, internal testing, available to internal testers on October 18; unreviewed, not production distribution |
 | Homebrew | Cask `0.1.0-beta.7,28` |
-| Signed announcement | Beta sequence 9, expires November 16, 2026; live feed and `/download/android` and `/download/macos` redirects verified |
+| Signed announcement | Beta sequence 9 **expired November 16, 2026**; renewal pending in [#165](https://github.com/Ulzuhan/arveil/issues/165). The URL answers again and serves that file; only its date fails the daily check ([run, December 22](https://github.com/Ulzuhan/arveil/actions/runs/51101490962)). Until it is renewed, installed apps are offered no update |
 | Compatible relay | `d2417aaf5243042f32e14005332cc13f80701ef2` (relay schema 7) deployed in the test environment since 2026-10-16; public Noise probe passed. Beta 7 needs schema 7; beta 6 clients also work with it |
 | Companion web | Guides and signed downloads at `fad9770`; Lighthouse passed on the Arveil pages |
 | ntfy | The self-hosted ntfy server, its proxy, tunnel route and DNS name were retired from the test environment on October 18 |
@@ -31,6 +31,18 @@ The direct APK retains its release certificate. The Play AAB uses the establishe
 The Android notice service passed relay-to-emulator acceptance on Android 15/API 35 arm64 against a disposable relay (`scripts/test_android_watch.py`): subscription, persistent notification, generic notice on new mail and stop once the key is refused. Android notices remain experimental until a physical phone passes Doze, battery saver, network changes, reboot and force stop. Packaged Mac banners, taps and sleep/wake are not yet verified.
 
 Beta 6 (0.1.0+27, source `e4011f3`, sequence 8) remains available as an immutable prerelease.
+
+## Dates with an owner
+
+The maintainer answers for every date until someone else is named.
+
+| Date | What must be done |
+|---|---|
+| Now | Renew the announcement ([procedure](CLIENT_RELEASES.md#renew-the-offer-for-an-existing-build)), then record here its sequence, expiry and green run |
+| Every 30 days after that | Renew it again. An announcement lasts 60 days, which leaves 30 of margin |
+| After every signature | Raise `MIN_SEQUENCE` with a pull request, and update and [check the backup](CLIENT_RELEASES.md#back-up-the-signing-files) |
+| January 27, 2027 | Check that `Beta update feed` is still active. GitHub disables scheduled workflows 60 days after the last commit to `main`, now November 28; each merged commit moves the date. To enable it: `gh workflow enable update-feed.yml` |
+| April 30, 2027 | A relay and a client that renew access before it expires are released and installed. Capabilities last 365 days and are not renewed yet ([phase 3b](PHASE3B.md)), and each person updates by hand |
 
 ## Compatibility and integration
 

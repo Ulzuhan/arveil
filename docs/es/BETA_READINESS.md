@@ -15,7 +15,7 @@ La [beta 7 del cliente, 0.1.0+28](https://github.com/Ulzuhan/arveil/releases/tag
 | GitHub | Prerelease pública: ZIP macOS ARM64 y APK Android ARM64; sumas subidas, metadatos y tamaños y sumas del anuncio firmado comprobados |
 | Google Play | Build 28 en pruebas internas, disponible el 18 de octubre; sin revisar, no distribución de producción |
 | Homebrew | Cask `0.1.0-beta.7,28` |
-| Anuncio firmado | Canal beta, secuencia 9, caduca el 16 de noviembre de 2026; feed público y redirecciones `/download/android` y `/download/macos` comprobados |
+| Anuncio firmado | Canal beta, secuencia 9, **caducada el 16 de noviembre de 2026**; renovación pendiente en la [#165](https://github.com/Ulzuhan/arveil/issues/165). La URL vuelve a responder y sirve ese archivo; la comprobación diaria falla solo por la fecha ([ejecución del 22 de diciembre](https://github.com/Ulzuhan/arveil/actions/runs/51101490962)). Hasta que se renueve, las apps instaladas no reciben ninguna oferta |
 | Relay compatible | `d2417aaf5243042f32e14005332cc13f80701ef2` (esquema 7 del relay) desplegado en el entorno de prueba desde el 16-10-2026; prueba Noise pública correcta. La beta 7 necesita el esquema 7; los clientes de la beta 6 también funcionan con él |
 | Web complementaria | Guías y descargas firmadas en `fad9770`; Lighthouse correcto en las páginas de Arveil |
 | ntfy | El servidor ntfy autoalojado, su proxy, la ruta del túnel y el nombre DNS se retiraron del entorno de prueba el 18 de octubre |
@@ -31,6 +31,18 @@ El APK directo conserva su certificado. El AAB usa la clave de subida establecid
 El servicio de avisos de Android pasó la aceptación relay-emulador en Android 15/API 35 arm64 contra un relay desechable (`scripts/test_android_watch.py`): suscripción, notificación persistente, aviso genérico al llegar correo y parada al rechazarse la clave. Los avisos de Android siguen siendo experimentales hasta que un teléfono físico pase Doze, ahorro de batería, cambios de red, reinicio y forzar detención. Los avisos, toques y suspensión del Mac empaquetado aún no están verificados.
 
 La beta 6 (0.1.0+27, código `e4011f3`, secuencia 8) sigue disponible como prerelease inmutable.
+
+## Fechas con responsable
+
+El mantenedor responde de todas las fechas mientras no se nombre a otra persona.
+
+| Fecha | Qué hay que haber hecho |
+|---|---|
+| Ahora | Renovar el anuncio ([procedimiento](CLIENT_RELEASES.md#renovar-la-oferta-de-una-build-publicada)) y anotar aquí su secuencia, su caducidad y la ejecución en verde |
+| Cada 30 días a partir de entonces | Renovarlo de nuevo. Un anuncio dura 60 días, así que quedan 30 de margen |
+| Después de cada firma | Subir `MIN_SEQUENCE` con un PR, y actualizar y [comprobar la copia](CLIENT_RELEASES.md#copiar-los-archivos-de-firma) |
+| 27 de enero de 2027 | Comprobar que `Beta update feed` sigue activo. GitHub desactiva los workflows programados 60 días después del último commit de `main`, ahora el 28 de noviembre; cada commit integrado mueve la fecha. Para activarlo: `gh workflow enable update-feed.yml` |
+| 30 de abril de 2027 | Un relay y un cliente que renuevan el acceso antes de que caduque están publicados e instalados. Las capacidades duran 365 días y todavía no se renuevan ([fase 3b](PHASE3B.md)), y cada persona actualiza a mano |
 
 ## Compatibilidad e integración
 

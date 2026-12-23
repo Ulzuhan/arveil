@@ -44,7 +44,8 @@ def init_android(args):
     env = dict(os.environ, ARVEIL_KEYTOOL_PASSWORD=password)
     store = directory / "android-release.keystore"
     private_json(directory / "android-signing.json", {
-        "keystore": str(store), "store_password": password,
+        # Beside this file, so a restored backup never uses another copy's key.
+        "keystore": store.name, "store_password": password,
         "key_alias": "arveil", "key_password": password,
     })
     # The certificate contains project metadata only. Passwords never enter argv.
@@ -63,7 +64,7 @@ def signing_environment(path):
     config = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(config, dict):
         raise ValueError("Signing JSON must contain a JSON object.")
-    store = Path(config["keystore"]).expanduser().resolve()
+    store = (path.parent / Path(config["keystore"]).expanduser()).resolve()
     if not store.is_file() or store.stat().st_mode & 0o077:
         raise ValueError("Signing keystore must exist and be private (chmod 600).")
     return {

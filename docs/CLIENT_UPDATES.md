@@ -175,7 +175,9 @@ entries, means no earlier announcement. A malformed ledger stops signing and is
 never reset: restore it from a backup or correct it by hand. The entry is
 written atomically, mode 0600, only after the signature verifies and before the
 output file, so a failed write can skip a number but never reuse one; clients
-accept gaps. Back up the ledger with the key.
+accept gaps. Back up the ledger with the key, and
+[check the backup](CLIENT_RELEASES.md#back-up-the-signing-files) after each
+signature.
 
 The tool checks package hashes, clean-build metadata, distribution/key agreement
 and an immutable GitHub asset URL, then verifies its own OpenSSL signature.
@@ -200,7 +202,9 @@ Keep the actual rule ID, scope, approval and reversal history in private operato
 notes. Re-enabling BIC may block update checks again; the app must continue to
 reject invalid signatures rather than bypassing verification to recover access.
 
-The default expiry is 30 days (maximum 90). Refresh it with a new sequence
+`client_updates.py sign` defaults to an expiry of 30 days (maximum 90);
+`release_clients.py` signs for 60 and renews from 30 days before expiry.
+Refresh the announcement with a new sequence
 before it expires, even when there is no new APK. Expiry prevents offering
 updates from a stale announcement; it does not disable messaging. A host can
 still withhold a newer announcement while an older signed one is valid, and
@@ -276,7 +280,7 @@ build with the new public key, which people install by hand once, as
 [ADR-010](adr/ADR-010-distribution-and-updates.md) describes; never reset
 update state or tell users to reinstall from scratch. Losing the update key or
 its passphrase leaves only this rotation, and that build must be signed with
-the existing Android key.
+the existing Android key. [What to do in each case](CLIENT_RELEASES.md#if-a-key-is-lost-or-stolen).
 The current Android certificate check intentionally requires the same current
 signers and does not implement APK signing-key lineage migration.
 

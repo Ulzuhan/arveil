@@ -1,6 +1,8 @@
 """Regression checks for publication boundaries; no platform toolchain required."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -108,9 +110,25 @@ class PublicationTests(unittest.TestCase):
             config.chmod(0o600)
             env = package.signing_environment(config)
             self.assertEqual(env["ARVEIL_ANDROID_KEYSTORE"], str(store.resolve()))
+            # A relative keystore is the one beside the JSON, wherever it runs.
+            config.write_text(json.dumps({"keystore": store.name, "store_password": "fixture",
+                                          "key_alias": "fixture", "key_password": "fixture"}), encoding="utf-8")
+            self.assertEqual(package.signing_environment(config)["ARVEIL_ANDROID_KEYSTORE"], str(store.resolve()))
             config.write_text("[]", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "JSON object"):
                 package.signing_environment(config)
+
+    def test_a_new_signing_directory_can_be_moved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            created, moved = Path(directory) / "signing", Path(directory) / "restored"
+
+            def keytool(command, env):
+                Path(command[command.index("-keystore") + 1]).write_bytes(b"test fixture")
+            with patch.object(package, "run", side_effect=keytool), contextlib.redirect_stdout(io.StringIO()):
+                package.init_android(SimpleNamespace(directory=created, keytool="keytool"))
+            created.rename(moved)
+            env = package.signing_environment(moved / "android-signing.json")
+            self.assertEqual(env["ARVEIL_ANDROID_KEYSTORE"], str((moved / "android-release.keystore").resolve()))
 
     def test_build_does_not_inherit_private_test_configuration(self):
         with patch.dict(os.environ, {"DART_DEFINES": "private-input", "ARVEIL_TEST_INVITE": "private-input",

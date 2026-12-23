@@ -31,6 +31,7 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p 'test_client_updates.py'
           python3 -m unittest discover -s scripts -p 'test_release_clients.py'
+          python3 -m unittest discover -s scripts -p 'test_update_feed_alert.py'
           python3 -m unittest discover -s scripts -p 'test_prepare_tunnel.py'
           python3 -m unittest discover -s scripts -p 'test_podman.py'
       - name: Install nginx
