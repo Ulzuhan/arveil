@@ -135,11 +135,11 @@ def update_config(config):
 
 
 def ledger(config, channel):
-    path = config["update_key"].parent / "sequences.json"
-    if not path.exists():
-        return []
-    entries = json.loads(path.read_text(encoding="utf-8")).get("channels", {}).get(channel, [])
-    return [e for e in entries if isinstance(e, dict)]
+    """The announcements signed so far on [channel], oldest first."""
+    try:
+        return client_updates.read_ledger(config["update_key"].parent / client_updates.LEDGER)["channels"].get(channel, [])
+    except ValueError as error:  # Its message says to restore the ledger; it quotes nothing from the file.
+        raise ReleaseError(str(error)) from None
 
 
 def pubspec_version():
@@ -399,15 +399,28 @@ def prepare(args):
           f"Review it, try the packages, then run: scripts/release_clients.py publish --tag {args.tag}")
 
 
+def staged_packages(tag):
+    """The packages and BUILD files that prepare left in .local/releases/<tag>/."""
+    staged = RELEASES / tag
+    packages = {}
+    for platform, suffix in PLATFORMS:
+        artifact = next(staged.glob(f"*{suffix}"), None)
+        build = staged / f"BUILD-{platform}.json"
+        missing = f"a {suffix} package" if artifact is None else None if build.is_file() else build.name
+        if missing:
+            raise ReleaseError(f"{shown(staged)} has no {missing}; run prepare first.")
+        packages[platform] = artifact, json.loads(build.read_text(encoding="utf-8"))
+    return packages
+
+
 def publish(args):
     config = load_config()
     version, label = parse_tag(args.tag)
     distribution, channel = update_config(config)
     repo = repository()
     staged = RELEASES / args.tag
-    builds = {p: json.loads((staged / f"BUILD-{p}.json").read_text(encoding="utf-8")) for p, _ in PLATFORMS}
-    revision, build = builds["android"]["revision"], builds["android"]["build"]
-    packages = {p: (next(staged.glob(f"*{suffix}")), builds[p]) for p, suffix in PLATFORMS}
+    packages = staged_packages(args.tag)
+    revision, build = packages["android"][1]["revision"], packages["android"][1]["build"]
     feed = announcement(RELEASES / f"{args.tag}-feed", channel, build, packages)
     if feed is None:
         raise ReleaseError(f"No signed announcement for {args.tag}; run prepare first.")
@@ -448,7 +461,12 @@ def git_ready(repo):
     if run(["git", "status", "--porcelain"], cwd=repo).strip():
         raise ReleaseError(f"{repo.name} has local changes; commit or stash them first.")
     run(["git", "switch", "--quiet", "main"], cwd=repo)
-    run(["git", "pull", "--quiet", "--ff-only"], cwd=repo)
+    run(["git", "fetch", "--quiet"], cwd=repo)
+    try:
+        run(["git", "merge", "--quiet", "--ff-only", "@{upstream}"], cwd=repo)
+    except ReleaseError:
+        raise ReleaseError(f"{repo.name} and its origin have diverged; reconcile them by hand, "
+                           "then run this again.") from None
 
 
 def feed_payload(path, channel):
@@ -483,7 +501,7 @@ def renew_current(config, web, tag):
     version, label = parse_tag(tag)
     published = web["repo"] / web.get("updates", "arveil/updates") / f"clients-{channel}.json"
     current = feed_payload(published, channel)
-    entries = client_updates.read_ledger(config["update_key"].parent / client_updates.LEDGER)["channels"].get(channel, [])
+    entries = ledger(config, channel)
     known = {entry["sequence"]: entry for entry in entries}
     if known.get(current["sequence"], {}).get("manifest_sha256") != sha256(published):
         raise ReleaseError("The website announcement does not match the local signing ledger.")
@@ -567,12 +585,22 @@ def renew_current(config, web, tag):
 
 
 def commit(repo, paths, message):
+    """Commit [paths] if they changed and make sure the origin has the result.
+
+    An earlier run may have committed and then failed to push, so a clean tree
+    says nothing about the origin. Never forces a push."""
     run(["git", "add", *paths], cwd=repo)
-    if run(["git", "status", "--porcelain"], cwd=repo).strip():
+    changed = bool(run(["git", "status", "--porcelain"], cwd=repo).strip())
+    if changed:
         run(["git", "commit", "--quiet", "-m", message], cwd=repo)
+    run(["git", "fetch", "--quiet"], cwd=repo)
+    if int(run(["git", "rev-list", "--count", "@{upstream}..HEAD"], cwd=repo)):
         run(["git", "push", "--quiet"], cwd=repo)
-        return True
-    return False
+    head = run(["git", "rev-parse", "HEAD"], cwd=repo).strip()
+    if run(["git", "ls-remote", "origin", "refs/heads/main"], cwd=repo).split("\t")[0] != head:
+        raise ReleaseError(f"The origin of {repo.name} does not have the new commit; reconcile them, "
+                           "then run this again.")
+    return changed
 
 
 def publish_web(web, feed, channel, label, repo_name, tag, packages, *, archive=False):
@@ -677,8 +705,8 @@ def bump_cask(tap, tag, version, build, archive):
     cask_version = tag.removeprefix("clients-v")
     cask.write_text(cask_text(cask.read_text(encoding="utf-8"), cask_version, build, sha256(archive)),
                     encoding="utf-8")
-    if commit(repo, [tap["cask"]], f"arveil {cask_version},{build}"):
-        print(f"Homebrew cask bumped to {cask_version},{build}.")
+    changed = commit(repo, [tap["cask"]], f"arveil {cask_version},{build}")
+    print(f"Homebrew cask {'bumped to' if changed else 'already at'} {cask_version},{build}.")
 
 
 def main():

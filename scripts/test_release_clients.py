@@ -5,7 +5,9 @@ import hashlib
 import http.server
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -285,6 +287,89 @@ class ReleaseClientsTests(unittest.TestCase):
             public.write_text(public.read_text() + " ")
             with self.assertRaisesRegex(release.ReleaseError, "ledger"):
                 release.renew_current(config, web, TAG)
+
+    def clone_that_rejects_once(self, name, files):
+        """A working clone whose origin refuses the first push, as a network failure would."""
+        origin, work = self.root / f"{name}.git", self.root / name
+        def git(*args, cwd=None):
+            subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+        git("init", "--bare", "--initial-branch=main", str(origin))
+        git("clone", str(origin), str(work))
+        git("config", "user.name", "Test", cwd=work)
+        git("config", "user.email", "test@example.invalid", cwd=work)
+        for path, text in files.items():
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            (work / path).write_text(text)
+        git("add", ".", cwd=work)
+        git("commit", "-m", "start", cwd=work)
+        git("push", "-u", "origin", "HEAD:main", cwd=work)
+        hook = origin / "hooks/pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text('#!/bin/sh\n[ -e refused ] && exit 0\ntouch refused\nexit 1\n')
+        hook.chmod(0o755)
+        return origin, work
+
+    def published(self, origin, path):
+        return subprocess.run(["git", "show", f"main:{path}"], cwd=origin, check=True, capture_output=True).stdout
+
+    def test_a_failed_push_is_sent_by_the_next_run(self):
+        packages = self.packages()
+        environment = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        with patch.dict(os.environ, environment):
+            origin, site = self.clone_that_rejects_once("site", {"arveil/updates/clients-beta-4.json": "x"})
+            payload = {"schema": 1, "channel": "beta", "sequence": 5, "platforms": {},
+                       "expires": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()}
+            announced = self.root / "clients-beta-5.json"
+            announced.write_text(json.dumps({"payload": base64.b64encode(json.dumps(payload).encode()).decode()}))
+            args = ({"repo": site, "site": "https://project.example"}, announced, "beta", "0.1.0 beta 3", REPO, TAG, packages)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                with self.assertRaisesRegex(release.ReleaseError, "git push"):
+                    release.publish_web(*args)
+                self.assertNotIn("pushed", output.getvalue())
+                release.publish_web(*args)
+            self.assertIn("committed and pushed", output.getvalue())
+            self.assertEqual(self.published(origin, "arveil/updates/clients-beta.json"), announced.read_bytes())
+
+            cask = 'cask "arveil" do\n  version "0.1.0-beta.2,20"\n  sha256 "' + "7" * 64 + '"\nend\n'
+            origin, tap = self.clone_that_rejects_once("tap", {"Casks/arveil.rb": cask})
+            args = ({"repo": tap, "cask": "Casks/arveil.rb"}, TAG, "0.1.0", 21, packages["macos"][0])
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                with self.assertRaisesRegex(release.ReleaseError, "git push"):
+                    release.bump_cask(*args)
+                release.bump_cask(*args)
+            self.assertIn("0.1.0-beta.3,21", output.getvalue())
+            self.assertIn(b"0.1.0-beta.3,21", self.published(origin, "Casks/arveil.rb"))
+
+            # Someone else pushed meanwhile: say so instead of a bare git failure.
+            other = self.root / "other"
+            subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True, capture_output=True)
+            for repo in (other, tap):
+                (repo / repo.name).write_text("x")
+                subprocess.run(["git", "add", "."], cwd=repo, check=True)
+                subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                                "commit", "-q", "-m", repo.name], cwd=repo, check=True)
+            subprocess.run(["git", "push", "-q"], cwd=other, check=True, capture_output=True)
+            with self.assertRaisesRegex(release.ReleaseError, "diverged"):
+                release.git_ready(tap)
+
+    def test_missing_packages_and_a_damaged_ledger_name_the_cause(self):
+        release.stage(TAG, self.packages())
+        staged = release.RELEASES / TAG
+        self.assertEqual(release.staged_packages(TAG)["android"][1]["build"], 21)
+        (staged / "BUILD-macos.json").unlink()
+        with self.assertRaisesRegex(release.ReleaseError, "BUILD-macos.json"):
+            release.staged_packages(TAG)
+        next(staged.glob("*.apk")).unlink()
+        with self.assertRaisesRegex(release.ReleaseError, rf"{TAG} has no a \.apk"):
+            release.staged_packages(TAG)
+        config = {"update_key": self.root / "update.pem"}
+        self.assertEqual(release.ledger(config, "beta"), [])
+        (self.root / "sequences.json").write_text('{"schema": 1, "channels": {"beta": [{"sequence": "private"}]}}')
+        with self.assertRaisesRegex(release.ReleaseError, "restore it from a backup") as raised:
+            release.ledger(config, "beta")
+        self.assertNotIn("private", str(raised.exception))
 
     def test_the_live_site_must_serve_this_announcement_and_links(self):
         packages = self.packages()
