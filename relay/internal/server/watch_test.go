@@ -36,7 +36,7 @@ func newWatchRig(t *testing.T) *watchRig {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
-	identity, err := realm.Load(dir)
+	identity, err := realm.Create(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

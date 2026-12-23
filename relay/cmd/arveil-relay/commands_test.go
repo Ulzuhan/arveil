@@ -1,13 +1,17 @@
 package main
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"database/sql"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -261,6 +265,103 @@ func TestServingKeepsTheDatabaseItMigrates(t *testing.T) {
 	serveOnce(t, dir)
 	if after, _ := os.ReadFile(kept); !bytes.Equal(before, after) {
 		t.Fatal("replaced the first copy")
+	}
+}
+
+// contents reads every file under dir except the ones SQLite keeps while a
+// database is open.
+func contents(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, name := range files(t, dir) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil && !strings.HasSuffix(name, "-shm") && !strings.HasSuffix(name, "-wal") {
+			out[name] = string(b)
+		}
+	}
+	return out
+}
+
+func TestTheRelayNeverReplacesAKeyOfAUsedRealm(t *testing.T) {
+	const member = `INSERT INTO realm_memberships VALUES (x'01', x'01', 'member', 'active', 0)`
+	for name, lose := range map[string][]string{
+		"signing key":  {"server-secrets/realm-signing.key"},
+		"noise key":    {"server-secrets/realm-noise.key"},
+		"every secret": {"server-secrets"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			serveOnce(t, dir)
+			execSQL(t, filepath.Join(dir, "realm.db"), member)
+			for _, path := range lose {
+				if err := os.RemoveAll(filepath.Join(dir, path)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := contents(t, dir)
+			code, said := relay(t, "-data-dir", dir, "-listen", "127.0.0.1:0")
+			if code != 1 || !strings.Contains(said, "realm key missing: server-secrets/realm-") ||
+				!strings.Contains(said, "Restore the file from a backup") {
+				t.Fatalf("exit %d\n%s", code, said)
+			}
+			code, said = relay(t, "invite", "-data-dir", dir)
+			if code != 1 || strings.Contains(said, "invite: \n") || !strings.Contains(said, "realm key missing") {
+				t.Fatalf("invite: exit %d\n%s", code, said)
+			}
+			if after := contents(t, dir); !maps.Equal(before, after) {
+				t.Fatalf("the directory changed: %v, %v", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+			}
+			db, err := sql.Open("sqlite", filepath.Join(dir, "realm.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var invites int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM invites`).Scan(&invites); err != nil || invites != 0 {
+				t.Fatalf("%d invitations left: %v", invites, err)
+			}
+		})
+	}
+}
+
+func TestAnUnusedRealmStillGetsItsKeys(t *testing.T) {
+	// The database exists, but nobody joined and no relay served it.
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "realm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	serveOnce(t, dir)
+}
+
+func TestRestoreRefusesAnArchiveWithoutItsKeys(t *testing.T) {
+	dir, out := t.TempDir(), filepath.Join(t.TempDir(), "backup.tar")
+	serveOnce(t, dir)
+	for _, missing := range []string{"server-secrets/realm-signing.key", "server-secrets/realm-noise.key", "realm.db"} {
+		f, err := os.Create(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gz := gzip.NewWriter(f)
+		tw := tar.NewWriter(gz)
+		for _, name := range []string{"realm.db", "server-secrets/realm-signing.key", "server-secrets/realm-noise.key"} {
+			if name != missing {
+				if err := addFile(tw, filepath.Join(dir, name), name); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		tw.Close()
+		gz.Close()
+		f.Close()
+		target := filepath.Join(t.TempDir(), "restored")
+		if code, said := relay(t, "restore", "-in", out, "-data-dir", target); code != 1 || !strings.Contains(said, missing) {
+			t.Errorf("without %s: exit %d\n%s", missing, code, said)
+		}
+		if _, err := os.Stat(target); err == nil {
+			t.Errorf("without %s: restored something", missing)
+		}
 	}
 }
 

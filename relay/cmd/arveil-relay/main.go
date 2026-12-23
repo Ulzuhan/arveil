@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -91,6 +92,12 @@ func inviteCommand(args []string) int {
 		return 1
 	}
 	defer st.Close()
+	// Before the invitation exists: without the keys it would admit nobody.
+	id, err := realm.Load(*dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "invite: %v\n", err)
+		return 1
+	}
 	token := make([]byte, 32)
 	if _, err := rand.Read(token); err != nil {
 		fmt.Fprintf(os.Stderr, "random: %v\n", err)
@@ -111,11 +118,6 @@ func inviteCommand(args []string) int {
 			return 0
 		}
 		endpoint = strings.TrimSpace(string(saved))
-	}
-	id, err := realm.Load(*dataDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "no join link: realm identity: %v\n", err)
-		return 0
 	}
 	payload, err := links.JoinPayload(id.SigningPublic(), id.NoiseKey.Public, endpoint, token)
 	if err != nil {
@@ -203,9 +205,9 @@ func serve() {
 
 	logger := log.New(os.Stderr, "arveil-relay: ", log.LstdFlags)
 
-	id, err := realm.Load(*dataDir)
+	id, err := loadIdentity(*dataDir)
 	if err != nil {
-		logger.Fatalf("identity: %v", err)
+		logger.Fatalf("%v", err)
 	}
 	// Only here is the database created or migrated.
 	if err := copyBeforeMigration(*dataDir, logger); err != nil {
@@ -301,7 +303,8 @@ func serve() {
 	if err := writeFileAtomic(filepath.Join(*dataDir, advertisedFile), []byte(eps[0].URL+"\n")); err != nil {
 		logger.Printf("could not record the advertised endpoint for invite links: %v", err)
 	}
-	logger.Printf("listening on %s, endpoint list sequence %d", ln.Addr(), seq)
+	logger.Printf("listening on %s, endpoint list sequence %d, realm %x, noise key %s",
+		ln.Addr(), seq, id.ID, id.NoiseFingerprint())
 
 	// Health and metrics on their own listener, only when asked for.
 	if *adminListen != "" {
@@ -332,6 +335,28 @@ func serve() {
 	if serveErr != nil && serveErr != http.ErrServerClosed {
 		logger.Fatalf("serve: %v", serveErr)
 	}
+}
+
+// loadIdentity creates the realm's keys on the first start and never again: a
+// new key in a realm with members would lock every device out, silently. It
+// runs before the database is opened, so a refusal leaves everything as it was.
+func loadIdentity(dataDir string) (*realm.Identity, error) {
+	id, err := realm.Load(dataDir)
+	if !errors.Is(err, realm.ErrMissingKey) {
+		return id, err
+	}
+	used, checkErr := realm.Served(dataDir)
+	if checkErr == nil && !used {
+		used, checkErr = store.HasMembers(filepath.Join(dataDir, backupDB))
+	}
+	if checkErr != nil {
+		return nil, fmt.Errorf("%w, and it is not known whether anybody joined this realm: %w", err, checkErr)
+	}
+	if used {
+		return nil, fmt.Errorf("%w. A new key would lock out every device. Restore the file from a backup; "+
+			"if there is none, start with a new, empty data directory and set up every device again.", err)
+	}
+	return realm.Create(dataDir)
 }
 
 // channelServer carries the WebSocket channel. Every client opens it with an

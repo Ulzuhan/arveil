@@ -110,6 +110,8 @@ arveil-relay backup -data-dir /var/lib/arveil -out /backups/arveil-$(date +%F).t
 
 El archivo contiene las claves privadas del realm. Cífralo y guárdalo donde el realm no llegue, para que quien se lleve la máquina no se lleve también las copias.
 
+`backup` comprueba el archivo que acaba de escribir y falla si falta la base o alguna de las dos claves del realm; `restore` rechaza un archivo así. El relay crea esas claves solo en su primer arranque. Si más tarde falta una, no arranca, porque una clave nueva dejaría fuera a todos los dispositivos: recupera el archivo de una copia.
+
 La restauración va a un directorio nuevo y nunca sobre uno vivo, porque mezclar dos estados haría retroceder revocaciones:
 
 ```

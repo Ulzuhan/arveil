@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -116,15 +117,15 @@ func runBackup(dataDir, out string) error {
 
 // verifyArchive reads the whole archive back, which checks every checksum in
 // it, and looks for the parts a realm cannot start without.
-func verifyArchive(path string) error {
-	f, err := os.Open(path)
+func verifyArchive(archive string) error {
+	f, err := os.Open(archive)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return err
+		return fmt.Errorf("not a gzip archive: %w", err)
 	}
 	defer gz.Close()
 	sizes := map[string]int64{}
@@ -141,7 +142,9 @@ func verifyArchive(path string) error {
 		if err != nil {
 			return err
 		}
-		sizes[h.Name] = n
+		if h.Typeflag == tar.TypeReg {
+			sizes[path.Clean(h.Name)] = n
+		}
 	}
 	// The archive ends before the gzip checksum; reading on checks it.
 	if _, err := io.Copy(io.Discard, gz); err != nil {
@@ -222,6 +225,10 @@ func runRestore(in, dataDir string) error {
 	if entries, err := os.ReadDir(dataDir); err == nil && len(entries) > 0 {
 		return fmt.Errorf("%s is not empty; restore into a new directory and move it into place yourself", dataDir)
 	}
+	// Read whole before writing anything: a realm without its keys cannot start.
+	if err := verifyArchive(in); err != nil {
+		return fmt.Errorf("the archive cannot be restored: %w", err)
+	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
@@ -268,9 +275,6 @@ func runRestore(in, dataDir string) error {
 			return err
 		}
 		files++
-	}
-	if _, err := os.Stat(filepath.Join(dataDir, backupDB)); err != nil {
-		return fmt.Errorf("the archive holds no %s", backupDB)
 	}
 	fmt.Printf("restore: %d file(s) into %s\n", files, dataDir)
 	fmt.Println("Start the relay against it; its realm identity and every membership come back with it.")

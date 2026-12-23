@@ -107,6 +107,8 @@ arveil-relay backup -data-dir /var/lib/arveil -out /backups/arveil-$(date +%F).t
 
 The archive holds the realm's private keys. Encrypt it and keep it somewhere the realm cannot reach, so that whoever takes the machine does not take the backups with it.
 
+`backup` checks the archive it has just written and fails if the database or either realm key is missing; `restore` refuses such an archive. The relay creates those keys on its first start only. If one is missing later, it does not start, because a new key would lock out every device: restore the file from a backup.
+
 Restoring goes into a new directory and never over a live one, because mixing two states would roll back revocations:
 
 ```

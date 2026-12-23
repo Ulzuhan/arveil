@@ -58,6 +58,25 @@ func (s *Store) recordedSchema() (int, error) {
 	return int(highest.Int64), err
 }
 
+// HasMembers reports whether anybody ever joined the realm of the database at
+// path. A database that does not exist yet has no members.
+func HasMembers(path string) (bool, error) {
+	s, err := OpenReadOnly(path)
+	if errors.Is(err, ErrNoRealm) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer s.Close()
+	var members bool
+	err = s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM realm_memberships)`).Scan(&members)
+	if err != nil && strings.Contains(err.Error(), "no such table") {
+		return false, nil
+	}
+	return members, err
+}
+
 func tooNew(recorded int) error {
 	return fmt.Errorf("%w: the database is at version %d and this relay understands %d",
 		ErrSchemaTooNew, recorded, SchemaVersion)

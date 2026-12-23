@@ -1,13 +1,15 @@
 // Package realm holds the relay's own identity: the Ed25519 signing key that
 // authenticates endpoint lists and the X25519 static key of the Noise
 // channel. Both live under <data-dir>/server-secrets and are created on
-// first start. They are operational secrets, never personal ones.
+// the first start only: with another key, no enrolled device could return.
+// They are operational secrets, never personal ones.
 package realm
 
 import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -24,6 +26,8 @@ const (
 	noiseKeyFile   = "realm-noise.key"   // 32-byte X25519 private key
 	sequenceFile   = "endpoint-sequence" // decimal, monotonic
 
+	keyBytes = 32
+
 	realmIDContext = "arveil/realm-id/v1"
 )
 
@@ -36,21 +40,21 @@ type Identity struct {
 	dir string
 }
 
-// Load reads or creates the identity under dataDir.
+// ErrMissingKey reports a realm key that is not there. Load never replaces it.
+var ErrMissingKey = errors.New("realm key missing")
+
+// Load reads the identity under dataDir and changes nothing.
 func Load(dataDir string) (*Identity, error) {
 	dir := filepath.Join(dataDir, secretsDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	seed, err := loadOrCreate(filepath.Join(dir, signingKeyFile), 32)
+	seed, err := readKey(dir, signingKeyFile)
 	if err != nil {
-		return nil, fmt.Errorf("signing key: %w", err)
+		return nil, err
 	}
 	priv := ed25519.NewKeyFromSeed(seed)
 
-	nk, err := loadOrCreate(filepath.Join(dir, noiseKeyFile), 32)
+	nk, err := readKey(dir, noiseKeyFile)
 	if err != nil {
-		return nil, fmt.Errorf("noise key: %w", err)
+		return nil, err
 	}
 	noiseKey, err := channel.StaticKeypairFromPrivate(nk)
 	if err != nil {
@@ -62,6 +66,47 @@ func Load(dataDir string) (*Identity, error) {
 	h.Write(priv.Public().(ed25519.PublicKey))
 
 	return &Identity{SigningKey: priv, NoiseKey: noiseKey, ID: h.Sum(nil), dir: dir}, nil
+}
+
+// Create makes the keys dataDir lacks, for a realm nobody has joined yet, and
+// loads the identity.
+func Create(dataDir string) (*Identity, error) {
+	dir := filepath.Join(dataDir, secretsDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	for _, name := range []string{signingKeyFile, noiseKeyFile} {
+		if _, err := readKey(dir, name); !errors.Is(err, ErrMissingKey) {
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		key := make([]byte, keyBytes)
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
+		if err := writeAtomic(filepath.Join(dir, name), key, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return Load(dataDir)
+}
+
+// Served reports whether a relay has already served this realm: the endpoint
+// sequence is first written when it is about to.
+func Served(dataDir string) (bool, error) {
+	_, err := os.Stat(filepath.Join(dataDir, secretsDir, sequenceFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// NoiseFingerprint names the Noise key in a log, to compare two starts.
+func (i *Identity) NoiseFingerprint() string {
+	h := sha256.Sum256(i.NoiseKey.Public)
+	return hex.EncodeToString(h[:4])
 }
 
 // SigningPublic is the realm's Ed25519 public key.
@@ -89,23 +134,16 @@ func (i *Identity) NextSequence() (uint64, error) {
 	return seq, nil
 }
 
-func loadOrCreate(path string, n int) ([]byte, error) {
-	b, err := os.ReadFile(path)
-	if err == nil {
-		if len(b) != n {
-			return nil, fmt.Errorf("%s: expected %d bytes, got %d", path, n, len(b))
-		}
-		return b, nil
+func readKey(dir, name string) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s/%s", ErrMissingKey, secretsDir, name)
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return nil, err
 	}
-	b = make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return nil, err
-	}
-	if err := writeAtomic(path, b, 0o600); err != nil {
-		return nil, err
+	if len(b) != keyBytes {
+		return nil, fmt.Errorf("%s/%s: expected %d bytes, got %d", secretsDir, name, keyBytes, len(b))
 	}
 	return b, nil
 }
