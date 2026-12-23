@@ -103,6 +103,8 @@ Proposed initial values for the prototype, configurable and subject to testing:
 | Envelope TTL | 30 days | A device absent for longer may require rejoin |
 | Retention after ACK | Immediate logical deletion; asynchronous cleanup | Not equivalent to physical deletion from backups/SSD |
 | Maximum envelope size | 256 KiB, after padding | Attachments go outside the queue |
+| Queue per mailbox | 4,000 envelopes and 256 MiB | Further envelopes are refused with 429 and the sender keeps them |
+| Maximum envelope page | 100 envelopes or 520 KiB, whichever comes first | A page always fits in one frame and always holds at least one envelope if any is waiting |
 | Maximum file | 25 MiB | Limit enforced before and during upload |
 | Blob TTL | 30 days from completed upload | Remote history does not guarantee permanent attachments |
 | Future epoch wait | 1,000 envelopes or 16 MiB per group | Exceeding the limit requires resynchronization |
@@ -150,7 +152,7 @@ The first version allows an offline copy: stop the service cleanly and copy the 
 
 Server backups include metadata and operational secrets, so they are encrypted with an operator key stored off the server. They do not contain the user's recovery key. They are checked on an isolated instance before a backup is considered complete.
 
-After a restore, clients keep their version maxima and cryptographic state; they do not roll back to the server snapshot. Reappeared envelopes are deduplicated and lost envelopes may require resending or rejoin. Restored revocations and capabilities may be stale: they are reconciled before reopening external access. If compromise is suspected, the realm's Noise key is rotated by publishing a new endpoint list; the realm's signing key is only rotated with a procedure that requires a new bootstrap of the clients.
+After a restore, clients keep their version maxima and cryptographic state; they do not roll back to the server snapshot. Reappeared envelopes are deduplicated and lost envelopes may require resending or rejoin. Restored revocations and capabilities may be stale: they are reconciled before reopening external access. If compromise of a realm key is suspected, a new realm is created and the clients are set up again. Rotating the realm's Noise key by publishing a new endpoint list is part of the design but not implemented yet; the realm's signing key can only change with a new bootstrap of the clients.
 
 Migrations run with an exclusive lock and a prior backup. In-place downgrade is not promised: a rollback restores a compatible snapshot and declares its loss window. Aggregate metrics for queues, errors, disk and latency; no labels per person, IP, device, mailbox or group. Do not expose pprof, dumps or diagnostic endpoints publicly.
 

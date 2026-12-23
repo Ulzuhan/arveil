@@ -60,7 +60,7 @@ The diagram combines local and server entities. `CONVERSATION`, `GROUP_LEAF` and
 | FileKey | One random key per file | Distributed inside MLS; do not reuse across files |
 | Kit secret / archive secret | Open root recovery / history | High entropy, separate; losing them prevents opening each copy |
 | Realm signing key (Ed25519) | Service identity; signs endpoint lists and the Noise key | Rotating it requires a new bootstrap of clients; does not change users' roots |
-| Realm static Noise key (X25519) | Responder of the channel | Rotated by publishing a new list; the previous one is accepted during a bounded window |
+| Realm static Noise key (X25519) | Responder of the channel | Rotation by publishing a new list, with the previous key accepted during a bounded window, is not implemented yet; replacing the key locks out every device |
 | Endpoint TLS certificate | Traverse proxies and middleboxes | Optional; WebPKI or self-signed; does not take part in protocol security |
 | Capabilities | Limited access to mailbox/blob | Revocable secret per scope; stored as a hash where verifiable |
 

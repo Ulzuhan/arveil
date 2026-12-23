@@ -103,7 +103,8 @@ class DeployTests(unittest.TestCase):
 
     def test_image_only_builds_and_checks_without_touching_the_service(self):
         remote = self.deploy(self.tunnel, image_only=True)
-        self.assertTrue(any("podman build" in shell for shell in remote.shells))
+        build = next(shell for shell in remote.shells if "podman build" in shell)
+        self.assertIn("--pull=newer", build)  # Not a compiler image cached on the host.
         self.assertFalse(any("cat >" in shell for shell in remote.shells))
         self.assertFalse(any(command[0] in ("systemctl", "healthy") for command in remote.commands))
         self.assertFalse(any(command[:3] == ("tailscale", "serve", "--bg") for command in remote.commands))

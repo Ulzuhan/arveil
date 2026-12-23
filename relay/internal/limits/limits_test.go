@@ -35,6 +35,21 @@ func TestOneAddressCannotTakeEverything(t *testing.T) {
 	}
 }
 
+func TestAHouseholdFitsInTheDefaultLimits(t *testing.T) {
+	g := New(Default())
+	for i := range 32 {
+		if _, ok := g.Acquire("home"); !ok {
+			t.Fatalf("connection %d from one address refused", i+1)
+		}
+	}
+	if _, ok := g.Acquire("home"); ok {
+		t.Fatal("one address has no limit")
+	}
+	if _, ok := g.Acquire("elsewhere"); !ok {
+		t.Fatal("another address refused")
+	}
+}
+
 func TestPairingWindowSlides(t *testing.T) {
 	g := New(Config{PairingsPerAddr: 2, PairingWindow: time.Minute})
 	now := time.Now()

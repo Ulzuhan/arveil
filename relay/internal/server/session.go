@@ -43,6 +43,7 @@ func (srv *Server) authorize(ctx context.Context, remoteStatic []byte, now time.
 	}
 	d, err := srv.Store.DeviceByTransportKey(ctx, remoteStatic)
 	if err != nil {
+		srv.noteStoreError("handshake", err)
 		return nil, err
 	}
 	if d != nil && (d.Status != "active" || d.NotAfter < now.Unix()) {
@@ -51,6 +52,7 @@ func (srv *Server) authorize(ctx context.Context, remoteStatic []byte, now time.
 	if d == nil {
 		w, found, err := srv.Store.DeviceByWatchKey(ctx, remoteStatic, now)
 		if err != nil {
+			srv.noteStoreError("handshake", err)
 			return nil, err
 		}
 		if found && w == nil {
@@ -204,13 +206,19 @@ func (srv *Server) credentialPut(ctx context.Context, s *session, f channel.Fram
 		return errFrame(f.ID, channel.CodeUnauthorized, "credential rejected")
 	}
 	root, err := srv.Store.RootPublic(ctx, s.device.IdentityID)
+	if err != nil && !errors.Is(err, store.ErrUnknownIdentity) {
+		return srv.storeError(f.ID, "credential put", err)
+	}
 	if err != nil || string(root) != string(v.Root) {
 		return errFrame(f.ID, channel.CodeForbidden, "credential is not signed by this member's root")
 	}
 	// Enrollment is never silent: the newest manifest, signed by the root,
 	// must already list this credential as active.
 	seq, signed, err := srv.Store.LatestManifest(ctx, s.device.IdentityID)
-	if err != nil || signed == nil {
+	if err != nil {
+		return srv.storeError(f.ID, "credential put", err)
+	}
+	if signed == nil {
 		return errFrame(f.ID, channel.CodeBadRequest, "no manifest for this identity")
 	}
 	m, err := identity.VerifyManifest(signed, root)
@@ -229,7 +237,7 @@ func (srv *Server) credentialPut(ctx context.Context, s *session, f channel.Fram
 		return errFrame(f.ID, channel.CodeConflict, "transport key already registered")
 	}
 	if err != nil {
-		return errFrame(f.ID, channel.CodeInternal, "store error")
+		return srv.storeError(f.ID, "credential put", err)
 	}
 	srv.Logger.Printf("device linked: identity %x device %x under manifest %d", s.device.IdentityID[:4], v.Credential.DeviceID[:4], seq)
 	return channel.Frame{ID: f.ID, Payload: channel.Payload{Kind: channel.KindAck}}
@@ -240,8 +248,11 @@ func (srv *Server) manifestPut(ctx context.Context, s *session, f channel.Frame)
 		return errFrame(f.ID, channel.CodeUnauthorized, "not a member session")
 	}
 	root, err := srv.Store.RootPublic(ctx, s.device.IdentityID)
-	if err != nil {
+	if errors.Is(err, store.ErrUnknownIdentity) {
 		return errFrame(f.ID, channel.CodeForbidden, "unknown member")
+	}
+	if err != nil {
+		return srv.storeError(f.ID, "manifest put", err)
 	}
 	m, err := identity.VerifyManifest(f.Payload.Manifest, root)
 	if err != nil {
@@ -252,7 +263,7 @@ func (srv *Server) manifestPut(ctx context.Context, s *session, f channel.Frame)
 		return errFrame(f.ID, channel.CodeConflict, "manifest sequence not increasing")
 	}
 	if err != nil {
-		return errFrame(f.ID, channel.CodeInternal, "store error")
+		return srv.storeError(f.ID, "manifest put", err)
 	}
 	srv.Logger.Printf("manifest %d for identity %x: %d active, %d revoked (%d newly revoked)", m.ManifestSequence, s.device.IdentityID[:4], len(m.ActiveCredentialHashes), len(m.RevokedCredentialHashes), revoked)
 	if revoked > 0 {
@@ -270,7 +281,7 @@ func (srv *Server) notifyHintSet(ctx context.Context, s *session, f channel.Fram
 		return errFrame(f.ID, channel.CodeBadRequest, "a hint endpoint must be an http or https URL without credentials")
 	}
 	if err := srv.Store.SetNotifyHint(ctx, s.device.DeviceID, f.Payload.URL, now); err != nil {
-		return errFrame(f.ID, channel.CodeInternal, "store error")
+		return srv.storeError(f.ID, "notify hint set", err)
 	}
 	return channel.Frame{ID: f.ID, Payload: channel.Payload{Kind: channel.KindAck}}
 }
@@ -295,7 +306,7 @@ func (srv *Server) pairBegin(ctx context.Context, s *session, f channel.Frame, n
 		return errFrame(f.ID, channel.CodeQuota, "too many pairings in progress")
 	}
 	if err != nil {
-		return errFrame(f.ID, channel.CodeInternal, "store error")
+		return srv.storeError(f.ID, "pairing begin", err)
 	}
 	metrics.PairingsOpened.Add(1)
 	return channel.Frame{ID: f.ID, Payload: channel.Payload{
@@ -303,7 +314,7 @@ func (srv *Server) pairBegin(ctx context.Context, s *session, f channel.Frame, n
 	}}
 }
 
-func pairError(id uint64, err error) (channel.Frame, bool) {
+func (srv *Server) pairError(id uint64, err error) (channel.Frame, bool) {
 	switch {
 	case errors.Is(err, store.ErrPairUnknown):
 		return errFrame(id, channel.CodeGone, "unknown rendezvous, wrong capability or expired"), true
@@ -314,7 +325,7 @@ func pairError(id uint64, err error) (channel.Frame, bool) {
 	case errors.Is(err, store.ErrPairTaken):
 		return errFrame(id, channel.CodeConflict, "that slot already holds different bytes"), true
 	case err != nil:
-		return errFrame(id, channel.CodeInternal, "store error"), true
+		return srv.storeError(id, "pairing access", err), true
 	}
 	return channel.Frame{}, false
 }
@@ -324,7 +335,7 @@ func (srv *Server) pairPut(ctx context.Context, f channel.Frame, now time.Time) 
 		return errFrame(f.ID, channel.CodeInternal, "no store")
 	}
 	err := srv.Store.PutPair(ctx, f.Payload.PairID, f.Payload.Capability, f.Payload.Slot, f.Payload.Data, now)
-	if frame, bad := pairError(f.ID, err); bad {
+	if frame, bad := srv.pairError(f.ID, err); bad {
 		return frame
 	}
 	return channel.Frame{ID: f.ID, Payload: channel.Payload{Kind: channel.KindAck}}
@@ -335,7 +346,7 @@ func (srv *Server) pairGet(ctx context.Context, f channel.Frame, now time.Time) 
 		return errFrame(f.ID, channel.CodeInternal, "no store")
 	}
 	data, err := srv.Store.GetPair(ctx, f.Payload.PairID, f.Payload.Capability, f.Payload.Slot, now)
-	if frame, bad := pairError(f.ID, err); bad {
+	if frame, bad := srv.pairError(f.ID, err); bad {
 		return frame
 	}
 	return channel.Frame{ID: f.ID, Payload: channel.Payload{Kind: channel.KindPairFetched, Data: data}}
@@ -357,8 +368,11 @@ func (srv *Server) recoverIdentity(ctx context.Context, s *session, f channel.Fr
 		return errFrame(f.ID, channel.CodeUnauthorized, "credential does not bind this session")
 	}
 	root, err := srv.Store.RootPublic(ctx, v.IdentityID)
-	if err != nil {
+	if errors.Is(err, store.ErrUnknownIdentity) {
 		return errFrame(f.ID, channel.CodeForbidden, "unknown identity")
+	}
+	if err != nil {
+		return srv.storeError(f.ID, "identity recovery", err)
 	}
 	if string(root) != string(v.Root) {
 		return errFrame(f.ID, channel.CodeForbidden, "credential is not signed by this identity's root")
@@ -388,7 +402,7 @@ func (srv *Server) recoverIdentity(ctx context.Context, s *session, f channel.Fr
 	case errors.Is(err, store.ErrDeviceKeyInUse):
 		return errFrame(f.ID, channel.CodeConflict, "transport key already registered")
 	case err != nil:
-		return errFrame(f.ID, channel.CodeInternal, "store error")
+		return srv.storeError(f.ID, "identity recovery", err)
 	}
 	s.device = &store.Device{
 		CredentialHash: v.Hash,
@@ -413,7 +427,7 @@ func (srv *Server) manifestGet(ctx context.Context, s *session, f channel.Frame)
 	}
 	_, signed, err := srv.Store.LatestManifest(ctx, f.Payload.IdentityID)
 	if err != nil {
-		return errFrame(f.ID, channel.CodeInternal, "store error")
+		return srv.storeError(f.ID, "manifest get", err)
 	}
 	return channel.Frame{ID: f.ID, Payload: channel.Payload{Kind: channel.KindManifestLatest, Manifest: signed}}
 }
@@ -428,7 +442,7 @@ func (srv *Server) credentialGet(ctx context.Context, s *session, f channel.Fram
 	}
 	signed, err := srv.Store.CredentialByHash(ctx, f.Payload.IdentityID, f.Payload.CredentialHash)
 	if err != nil {
-		return errFrame(f.ID, channel.CodeInternal, "store error")
+		return srv.storeError(f.ID, "credential get", err)
 	}
 	return channel.Frame{ID: f.ID, Payload: channel.Payload{Kind: channel.KindCredentialFound, Credential: signed}}
 }

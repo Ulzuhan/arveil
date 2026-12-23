@@ -17,6 +17,8 @@ services:
       - -data-dir=/data
       - -listen=0.0.0.0:8447
       - -admin-listen=127.0.0.1:9090
+      # Above the devices of one household, which share an address.
+      - -max-conns-per-addr=32
       # Replace with the address your family actually reaches, otherwise
       # clients are handed a URL that only works inside the container.
       - -advertise=lan=ws://127.0.0.1:8447/v1/channel

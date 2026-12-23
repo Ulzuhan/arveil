@@ -336,6 +336,19 @@ jobs:
           chmod +x "$old"/arveil*-linux-x86_64
           python3 scripts/test_relay_upgrade.py --old-relay "$old/arveil-relay-linux-x86_64" \
             --old-cli "$old/arveil-linux-x86_64" --new-relay relay/bin/arveil-relay --new-cli core/target/debug/arveil
+      # The relay of the test environment: an update there must be reversible
+      # by changing the image alone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d2417aaf5243042f32e14005332cc13f80701ef2
+          path: previous
+          persist-credentials: false
+      - name: Go back to the previous schema 7 relay and restore a backup
+        run: |
+          (cd previous/relay && go build -o "$RUNNER_TEMP/previous-relay" ./cmd/arveil-relay)
+          python3 scripts/test_relay_rollback.py --previous-relay "$RUNNER_TEMP/previous-relay" \
+            --old-cli "$RUNNER_TEMP/arveil-v0.2.0/arveil-linux-x86_64" \
+            --new-relay relay/bin/arveil-relay --new-cli core/target/debug/arveil
   phase3b:
     name: Phase 3b acceptance (repeatable mailbox creation)
     runs-on: ubuntu-latest

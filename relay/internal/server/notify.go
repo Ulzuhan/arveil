@@ -67,7 +67,11 @@ func (srv *Server) sendHint(target string) {
 // notifyMailbox fires the hint of the mailbox owner, if there is one.
 func (srv *Server) notifyMailbox(ctx context.Context, mailboxID []byte) {
 	target, err := srv.Store.NotifyHintForMailbox(ctx, mailboxID)
-	if err != nil || target == "" {
+	if err != nil {
+		srv.noteStoreError("notification hint", err)
+		return
+	}
+	if target == "" {
 		return
 	}
 	go srv.sendHint(target)

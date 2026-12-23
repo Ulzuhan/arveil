@@ -51,7 +51,7 @@ same arguments for deployment and acceptance. The container binds loopback;
 Tailscale Serve forwards just the selected TCP port within the tailnet. No
 Funnel or Internet endpoint is configured. Existing Serve routes are preserved.
 Tailscale ACLs still apply; the relay sees connections from the local forwarder,
-so its default per-address connection limit is shared by these clients.
+so these clients share its per-address connection limit, 32 in the unit.
 The container uses a read-only root filesystem, a non-root application user,
 no capabilities and no new privileges.
 

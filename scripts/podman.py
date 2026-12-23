@@ -125,7 +125,7 @@ def deploy(args, remote):
     remote.shell(shlex.join(["tar", "-xf", "-", "-C", release]), input=archive)
     print(f"Building relay {revision} on the server (2 CPUs, 2 GiB build limit).", flush=True)
     remote.shell(shlex.join([
-        "podman", "build", "--jobs=1", "--memory=2g", "--cpu-period=100000",
+        "podman", "build", "--pull=newer", "--jobs=1", "--memory=2g", "--cpu-period=100000",
         "--cpu-quota=200000", "--label", f"org.opencontainers.image.revision={revision}",
         "--build-arg", f"REVISION={revision}", "-t", image,
         "-f", f"{release}/relay/Dockerfile", release,

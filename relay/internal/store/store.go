@@ -17,6 +17,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// DatabaseFile is the database's name inside the data directory.
+const DatabaseFile = "realm.db"
+
 // MinSQLiteVersionNumber is 3.51.3 (ADR-004, WAL-reset fix).
 const MinSQLiteVersionNumber = 3051003
 
@@ -230,17 +233,12 @@ const SchemaVersion = 7
 // a newer relay. It reads only: a database with no `schema_migrations` table
 // is a fresh one, not an unreadable one.
 func (s *Store) refuseFutureSchema() error {
-	var highest sql.NullInt64
-	err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&highest)
-	switch {
-	case err != nil && strings.Contains(err.Error(), "no such table"):
-		return nil
-	case err != nil:
+	recorded, err := s.recordedSchema()
+	if err != nil {
 		return err
-	case highest.Valid && highest.Int64 > SchemaVersion:
-		return fmt.Errorf(
-			"%w: the database is at version %d and this relay understands %d",
-			ErrSchemaTooNew, highest.Int64, SchemaVersion)
+	}
+	if recorded > SchemaVersion {
+		return tooNew(recorded)
 	}
 	return nil
 }

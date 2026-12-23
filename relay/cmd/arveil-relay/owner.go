@@ -17,17 +17,17 @@ func makeOwnerCommand(args []string) int {
 	fs := flag.NewFlagSet("make-owner", flag.ContinueOnError)
 	dir := fs.String("data-dir", "./data", "relay data directory")
 	id := fs.String("identity", "", "full identity id verified in the owner's app")
-	if fs.Parse(args) != nil {
+	if fs.Parse(args) != nil || !noArguments(fs) {
 		return 2
 	}
 	identity, err := hex.DecodeString(*id)
-	if err != nil || len(identity) != 32 || fs.NArg() != 0 {
+	if err != nil || len(identity) != 32 {
 		fmt.Fprintln(os.Stderr, "supply the exact 32-byte identity with -identity")
 		return 2
 	}
-	s, err := store.Open(filepath.Join(*dir, "realm.db"))
+	s, err := store.OpenExisting(filepath.Join(*dir, backupDB))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "cannot open realm store")
+		fmt.Fprintf(os.Stderr, "make-owner: %v\n", err)
 		return 1
 	}
 	defer s.Close()

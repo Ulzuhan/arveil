@@ -103,6 +103,8 @@ Valores iniciales propuestos para prototipo, configurables y sujetos a pruebas:
 | TTL de sobres | 30 días | Un dispositivo ausente más tiempo puede requerir reingreso |
 | Retención tras ACK | Borrado lógico inmediato; limpieza asíncrona | No equivale a borrado físico de backups/SSD |
 | Tamaño máximo de sobre | 256 KiB, tras padding | Los adjuntos van fuera de la cola |
+| Cola por mailbox | 4.000 sobres y 256 MiB | Los siguientes se rechazan con 429 y el remitente los conserva |
+| Página máxima de sobres | 100 sobres o 520 KiB, lo que llegue antes | Una página cabe siempre en un marco y trae al menos un sobre si hay alguno esperando |
 | Archivo máximo | 25 MiB | Límite aplicado antes y durante la carga |
 | TTL de blobs | 30 días desde carga completa | El historial remoto no garantiza adjuntos permanentes |
 | Espera de epoch futuro | 1.000 sobres o 16 MiB por grupo | Al superar el límite se requiere resincronización |
@@ -150,7 +152,7 @@ La primera versión permite una copia offline: detener el servicio limpiamente y
 
 Los backups del servidor incluyen metadatos y secretos operativos, por lo que se cifran con una clave del operador guardada fuera del servidor. No contienen la clave de recuperación del usuario. Se comprueban en una instancia aislada antes de considerar terminado un backup.
 
-Tras restaurar, los clientes mantienen sus máximos de versión y estado criptográfico; no retroceden al snapshot del servidor. Sobres reaparecidos se deduplican y sobres perdidos pueden requerir reenvío o reingreso. Las revocaciones y capabilities restauradas pueden estar obsoletas: se reconcilian antes de reabrir el acceso externo. Si existe sospecha de compromiso, se rota la clave Noise del realm publicando una lista de endpoints nueva; la clave de firma del realm solo se rota con un procedimiento que exige nuevo bootstrap de los clientes.
+Tras restaurar, los clientes mantienen sus máximos de versión y estado criptográfico; no retroceden al snapshot del servidor. Sobres reaparecidos se deduplican y sobres perdidos pueden requerir reenvío o reingreso. Las revocaciones y capabilities restauradas pueden estar obsoletas: se reconcilian antes de reabrir el acceso externo. Si se sospecha que una clave del realm está comprometida, se crea un realm nuevo y se vuelven a dar de alta los clientes. Rotar la clave Noise del realm publicando una lista de endpoints nueva forma parte del diseño, pero no está implementado todavía; la clave de firma del realm solo puede cambiar con un nuevo bootstrap de los clientes.
 
 Las migraciones se ejecutan con bloqueo exclusivo y backup previo. No se promete downgrade in-place: una reversión restaura un snapshot compatible y declara su ventana de pérdida. Métricas agregadas de colas, errores, disco y latencia; sin etiquetas por persona, IP, dispositivo, mailbox o grupo. No exponer pprof, volcados o endpoints de diagnóstico públicamente.
 

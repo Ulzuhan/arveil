@@ -57,6 +57,7 @@ type Server struct {
 
 	watchOnce sync.Once
 	watchers  *watchHub
+	handed    handedMarks
 }
 
 // Handler returns the HTTP handler mounting the channel route.
@@ -194,7 +195,14 @@ func (s *Server) serveChannel(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reply = s.dispatchSession(ctx, sess, frame, time.Now())
 		}
-		if err := fw.write(ctx, reply); err != nil {
+		err = fw.write(ctx, reply)
+		if errors.Is(err, channel.ErrFrameTooLarge) {
+			// Nothing was sealed, so the channel is intact: say so rather
+			// than leave the client to ask the same again.
+			s.Logger.Printf("reply to %s does not fit in a frame", frame.Payload.Kind)
+			err = fw.write(ctx, errFrame(frame.ID, channel.CodeTooLarge, "the answer is too large"))
+		}
+		if err != nil {
 			return
 		}
 	}

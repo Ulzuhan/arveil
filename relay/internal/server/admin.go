@@ -38,7 +38,13 @@ func (s *Server) AdminHandler() http.Handler {
 	})
 	mux.HandleFunc(MetricsPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		_ = metrics.WriteTo(w, metrics.Snapshot{ActiveConnections: s.Limits.Active()})
+		snapshot := metrics.Snapshot{ActiveConnections: s.Limits.Active()}
+		if s.Blobs != nil {
+			u := s.Blobs.Usage()
+			snapshot.DatabaseBytes, snapshot.WALBytes = u.Database, u.WAL
+			snapshot.BlobBytes, snapshot.FreeBytes = u.Blobs, u.Free
+		}
+		_ = metrics.WriteTo(w, snapshot)
 	})
 	return mux
 }

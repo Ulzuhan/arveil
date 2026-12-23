@@ -1,6 +1,6 @@
 # The relay as a single static binary on a base with nothing else in it.
 # Build from the repository root:  docker build -f relay/Dockerfile -t arveil-relay .
-FROM golang:1.27-bookworm AS build
+FROM golang:1.27.5-bookworm AS build
 WORKDIR /src
 COPY relay/go.mod relay/go.sum ./relay/
 RUN cd relay && go mod download

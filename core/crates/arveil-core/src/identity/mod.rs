@@ -34,6 +34,8 @@ pub enum IdentityError {
     Random,
     #[error("identity: unsupported version {0}")]
     UnsupportedVersion(u8),
+    #[error("identity: credential {0} has the wrong size")]
+    CredentialShape(&'static str),
     #[error("identity: credential root does not match the expected root")]
     RootMismatch,
     #[error("identity: credential not valid at time {0}")]
@@ -234,6 +236,16 @@ pub fn verify_credential(
         .map_err(|e| SignedError::Decode(e.to_string()))?;
     if body.version != CREDENTIAL_VERSION {
         return Err(IdentityError::UnsupportedVersion(body.version));
+    }
+    for (field, value, size) in [
+        ("device id", &body.device_id, 16),
+        ("signature key", &body.mls_signature_public_key, 32),
+        ("transport key", &body.transport_noise_public_key, 32),
+        ("envelope key", &body.envelope_hpke_public_key, 32),
+    ] {
+        if value.len() != size {
+            return Err(IdentityError::CredentialShape(field));
+        }
     }
     let root_bytes: [u8; 32] = body
         .identity_root_public_key

@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS queued_envelopes (
     UNIQUE (mailbox_id, seq),
     UNIQUE (mailbox_id, delivery_id)
 );
+-- For the periodic sweep, which would otherwise read every envelope to its end
+-- while holding the write lock. Earlier relays at schema 7 keep it up to date.
+CREATE INDEX IF NOT EXISTS queued_envelopes_by_expiry ON queued_envelopes(expires_at);
 `
 
 const (
@@ -71,8 +74,14 @@ const (
 	// MaxEnvelopeBytes is the largest ciphertext accepted (ARCHITECTURE §5:
 	// 256 KiB after padding, plus AEAD tag and encapsulation overhead).
 	MaxEnvelopeBytes = 256*1024 + 64
-	// MaxMailboxQueue bounds pending envelopes per mailbox (prototype value).
-	MaxMailboxQueue = 1000
+	// MaxMailboxQueue and MaxMailboxBytes bound what waits in one mailbox:
+	// enough for a device that is away for weeks, and little enough that one
+	// device cannot fill the disk.
+	MaxMailboxQueue = 4000
+	MaxMailboxBytes = 256 * 1024 * 1024
+	// Fewer envelopes than this cannot reach MaxMailboxBytes, so their sizes
+	// are not added up.
+	mailboxBytesFrom = 1000
 	// DefaultEnvelopeTTL is the initial retention (ARCHITECTURE §5: 30 days).
 	DefaultEnvelopeTTL = 30 * 24 * time.Hour
 	// CapabilityTTL for prototype capabilities.
@@ -357,6 +366,8 @@ type PutResult struct {
 	// mailbox. Only that transition is worth a notification hint (M3.4):
 	// anything finer would let whoever runs the notifier count messages.
 	WasEmpty bool
+	// PrevMaxSeq is the highest number already queued, 0 if there was none.
+	PrevMaxSeq uint64
 }
 
 // SetNotifyHint stores, replaces or (with an empty url) removes the
@@ -425,11 +436,21 @@ func (s *Store) PutEnvelope(ctx context.Context, mailboxID, deliveryID, hpkeEnc,
 	}
 
 	var queued int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_envelopes WHERE mailbox_id = ?`, mailboxID).Scan(&queued); err != nil {
+	var prevMax uint64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM queued_envelopes WHERE mailbox_id = ?`, mailboxID).Scan(&queued, &prevMax); err != nil {
 		return nil, err
 	}
 	if queued >= MaxMailboxQueue {
 		return nil, ErrMailboxFull
+	}
+	if queued >= mailboxBytesFrom {
+		var size int64
+		if err := tx.QueryRowContext(ctx, `SELECT SUM(LENGTH(ciphertext) + LENGTH(hpke_enc)) FROM queued_envelopes WHERE mailbox_id = ?`, mailboxID).Scan(&size); err != nil {
+			return nil, err
+		}
+		if size+int64(len(ciphertext)+len(hpkeEnc)) > MaxMailboxBytes {
+			return nil, ErrMailboxFull
+		}
 	}
 	var seq int64
 	err = tx.QueryRowContext(ctx,
@@ -453,7 +474,18 @@ func (s *Store) PutEnvelope(ctx context.Context, mailboxID, deliveryID, hpkeEnc,
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &PutResult{EffectiveExpiry: expiry, WasEmpty: queued == 0}, nil
+	return &PutResult{EffectiveExpiry: expiry, WasEmpty: queued == 0, PrevMaxSeq: prevMax}, nil
+}
+
+// RaiseSeqFloor makes every mailbox number its next envelope from `now`, or
+// from where it was if that is higher. The relay calls it once per start: a
+// restored backup carries counters older than the cursors clients hold, and an
+// envelope numbered below a cursor would never be fetched. The floor is the
+// same for every mailbox and says when the relay started, not when anything
+// arrived (ADR-015 part 1), so it must never be taken at arrival.
+func (s *Store) RaiseSeqFloor(ctx context.Context, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE mailboxes SET next_seq = MAX(next_seq, ?)`, now.Unix()<<20)
+	return err
 }
 
 // Envelope is one queued item as returned to the owner.
@@ -464,30 +496,51 @@ type Envelope struct {
 	Ciphertext []byte
 }
 
+// MaxFetchBytes bounds one page, so that it always fits in a frame however
+// long the messages are. It holds two envelopes of the largest size.
+const MaxFetchBytes = 520 * 1024
+
+// envelopeOverhead covers what encoding one envelope adds to its fields.
+const envelopeOverhead = 64
+
 // FetchEnvelopes returns up to `limit` envelopes with seq > cursor, oldest
-// first, and the cursor to continue from.
+// first, and the cursor to continue from. A page may be shorter with more
+// envelopes waiting; it is empty only when none is.
 func (s *Store) FetchEnvelopes(ctx context.Context, mailboxID []byte, cursor uint64, limit int, now time.Time) ([]Envelope, uint64, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT seq, delivery_id, hpke_enc, ciphertext FROM queued_envelopes WHERE mailbox_id = ? AND seq > ? AND expires_at > ? ORDER BY seq LIMIT ?`,
-		mailboxID, cursor, now.Unix(), limit)
+	rows, err := s.db.QueryContext(ctx, fetchQuery, mailboxID, cursor, now.Unix(), limit)
 	if err != nil {
 		return nil, cursor, err
 	}
 	defer rows.Close()
 	var out []Envelope
+	var size int
 	next := cursor
 	for rows.Next() {
 		var e Envelope
 		if err := rows.Scan(&e.Seq, &e.DeliveryID, &e.HpkeEnc, &e.Ciphertext); err != nil {
 			return nil, cursor, err
 		}
+		size += len(e.Ciphertext) + len(e.HpkeEnc) + len(e.DeliveryID) + envelopeOverhead
+		if len(out) > 0 && size > MaxFetchBytes {
+			break
+		}
 		out = append(out, e)
 		next = e.Seq
 	}
 	return out, next, rows.Err()
+}
+
+// HasEnvelopesAfter reports whether a mailbox holds an unexpired envelope
+// numbered above seq.
+func (s *Store) HasEnvelopesAfter(ctx context.Context, mailboxID []byte, seq uint64, now time.Time) (bool, error) {
+	var has bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM queued_envelopes WHERE mailbox_id = ? AND seq > ? AND expires_at > ?)`,
+		mailboxID, seq, now.Unix()).Scan(&has)
+	return has, err
 }
 
 // AckEnvelopes deletes the named envelopes of a mailbox. Idempotent.
@@ -505,9 +558,15 @@ func (s *Store) AckEnvelopes(ctx context.Context, mailboxID []byte, deliveryIDs 
 	return tx.Commit()
 }
 
+// The queue's queries that query_plan_test.go keeps an eye on.
+const (
+	fetchQuery = `SELECT seq, delivery_id, hpke_enc, ciphertext FROM queued_envelopes WHERE mailbox_id = ? AND seq > ? AND expires_at > ? ORDER BY seq LIMIT ?`
+	sweepQuery = `DELETE FROM queued_envelopes WHERE expires_at <= ?`
+)
+
 // ExpireEnvelopes removes envelopes past their TTL. Called periodically.
 func (s *Store) ExpireEnvelopes(ctx context.Context, now time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM queued_envelopes WHERE expires_at <= ?`, now.Unix())
+	res, err := s.db.ExecContext(ctx, sweepQuery, now.Unix())
 	if err != nil {
 		return 0, err
 	}

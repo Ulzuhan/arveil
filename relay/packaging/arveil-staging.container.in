@@ -10,7 +10,7 @@ Pull=never
 ContainerName=@NAME@
 Volume=@NAME@-data:/data
 PublishPort=127.0.0.1:@PORT@:8447
-Exec=-data-dir=/data -listen=0.0.0.0:8447 -admin-listen=127.0.0.1:9090 -advertise=tailnet=ws://@ADDRESS@:@PORT@/v1/channel
+Exec=-data-dir=/data -listen=0.0.0.0:8447 -admin-listen=127.0.0.1:9090 -max-conns-per-addr=32 -advertise=tailnet=ws://@ADDRESS@:@PORT@/v1/channel
 ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true

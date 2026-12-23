@@ -45,6 +45,35 @@ fn credential_issued_by_root_verifies_and_binds_keys() {
 }
 
 #[test]
+fn a_credential_field_of_the_wrong_size_is_refused() {
+    type Change = fn(&mut DevicePublicKeys);
+    let root = RootKey::generate().unwrap();
+    let issue = |change: Change| {
+        let mut dev = device();
+        change(&mut dev);
+        let signed = issue_credential(&root, &dev, VALID, USE_TRANSPORT).unwrap();
+        verify_credential(&signed, None, NOW)
+    };
+    assert!(issue(|_| {}).is_ok());
+    let wrong: [(&str, Change); 6] = [
+        ("device id", |d| d.device_id = vec![1]),
+        ("device id", |d| d.device_id.push(1)),
+        ("signature key", |d| d.mls_signature_public_key.truncate(31)),
+        ("transport key", |d| {
+            d.transport_noise_public_key.truncate(31)
+        }),
+        ("envelope key", |d| d.envelope_hpke_public_key.truncate(31)),
+        ("envelope key", |d| d.envelope_hpke_public_key.push(1)),
+    ];
+    for (field, change) in wrong {
+        assert!(
+            matches!(issue(change), Err(IdentityError::CredentialShape(f)) if f == field),
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn a_claimed_device_is_believed_only_when_its_root_signed_it_active() {
     let root = RootKey::generate().unwrap();
     let dev = device();

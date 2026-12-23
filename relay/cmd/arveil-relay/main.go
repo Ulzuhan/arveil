@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -24,7 +25,6 @@ import (
 	"github.com/Ulzuhan/arveil/relay/internal/endpoints"
 	"github.com/Ulzuhan/arveil/relay/internal/limits"
 	"github.com/Ulzuhan/arveil/relay/internal/links"
-	"github.com/Ulzuhan/arveil/relay/internal/metrics"
 	"github.com/Ulzuhan/arveil/relay/internal/realm"
 	"github.com/Ulzuhan/arveil/relay/internal/server"
 	"github.com/Ulzuhan/arveil/relay/internal/store"
@@ -49,6 +49,18 @@ func main() {
 	serve()
 }
 
+const commands = "backup, restore, invite, make-owner, healthcheck; without one, the relay serves"
+
+// noArguments refuses what flag parsing left over. A misspelt command must not
+// start a relay, nor a misplaced one work on another directory.
+func noArguments(fs *flag.FlagSet) bool {
+	if fs.NArg() == 0 {
+		return true
+	}
+	fmt.Fprintf(os.Stderr, "unexpected argument %q\ncommands, always first: %s\n", fs.Arg(0), commands)
+	return false
+}
+
 // advertisedFile holds the endpoint the running relay advertises first, so
 // `invite` can put it in a join link without being told again. It is not a
 // secret: the bootstrap line prints the same URL.
@@ -66,19 +78,25 @@ func inviteCommand(args []string) int {
 	url := fs.String("url", "", "endpoint the link names (default: the one the relay last advertised)")
 	linkBase := fs.String("link-base", links.DefaultBase, "page the join link opens")
 	qrMode := fs.String("qr", "auto", "print the link as a QR code: auto (on a terminal), always or never")
-	if err := fs.Parse(args); err != nil {
+	if fs.Parse(args) != nil || !noArguments(fs) {
 		return 2
 	}
 	if *qrMode != "auto" && *qrMode != "always" && *qrMode != "never" {
 		fmt.Fprintf(os.Stderr, "-qr must be auto, always or never\n")
 		return 2
 	}
-	st, err := store.Open(filepath.Join(*dataDir, "realm.db"))
+	st, err := store.OpenExisting(filepath.Join(*dataDir, backupDB))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "store: %v\n", err)
+		fmt.Fprintf(os.Stderr, "invite: %v\n", err)
 		return 1
 	}
 	defer st.Close()
+	// Before the invitation exists: without the keys it would admit nobody.
+	id, err := realm.Load(*dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "invite: %v\n", err)
+		return 1
+	}
 	token := make([]byte, 32)
 	if _, err := rand.Read(token); err != nil {
 		fmt.Fprintf(os.Stderr, "random: %v\n", err)
@@ -99,11 +117,6 @@ func inviteCommand(args []string) int {
 			return 0
 		}
 		endpoint = strings.TrimSpace(string(saved))
-	}
-	id, err := realm.Load(*dataDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "no join link: realm identity: %v\n", err)
-		return 0
 	}
 	payload, err := links.JoinPayload(id.SigningPublic(), id.NoiseKey.Public, endpoint, token)
 	if err != nil {
@@ -135,7 +148,7 @@ func healthcheckCommand(args []string) int {
 	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
 	admin := fs.String("admin", "http://127.0.0.1:9090", "admin listener to ask")
 	timeout := fs.Duration("timeout", 3*time.Second, "how long to wait")
-	if err := fs.Parse(args); err != nil {
+	if fs.Parse(args) != nil || !noArguments(fs) {
 		return 2
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
@@ -180,6 +193,9 @@ func serve() {
 		watchIdle    = flag.Duration("watch-idle", server.DefaultWatchIdle, "how long a session subscribed to activity notices may stay silent before it is closed")
 	)
 	flag.Parse()
+	if !noArguments(flag.CommandLine) {
+		os.Exit(2)
+	}
 
 	if *showVersion {
 		fmt.Printf("arveil-relay %s (protocol %d)\n", version.Full(), version.Protocol)
@@ -188,11 +204,15 @@ func serve() {
 
 	logger := log.New(os.Stderr, "arveil-relay: ", log.LstdFlags)
 
-	id, err := realm.Load(*dataDir)
+	id, err := loadIdentity(*dataDir)
 	if err != nil {
-		logger.Fatalf("identity: %v", err)
+		logger.Fatalf("%v", err)
 	}
-	st, err := store.Open(filepath.Join(*dataDir, "realm.db"))
+	// Only here is the database created or migrated.
+	if err := copyBeforeMigration(*dataDir, logger); err != nil {
+		logger.Fatalf("could not copy the database before migrating it; nothing was changed: %v", err)
+	}
+	st, err := store.Open(filepath.Join(*dataDir, backupDB))
 	if err != nil {
 		logger.Fatalf("store: %v", err)
 	}
@@ -201,9 +221,16 @@ func serve() {
 	if err != nil {
 		logger.Fatalf("blobs: %v", err)
 	}
-	seq, err := id.NextSequence()
+	now := time.Now()
+	if err := st.RaiseSeqFloor(context.Background(), now); err != nil {
+		logger.Fatalf("mailbox numbering: %v", err)
+	}
+	seq, err := id.NextSequence(now)
 	if err != nil {
 		logger.Fatalf("endpoint sequence: %v", err)
+	}
+	if warning := clockWarning(seq, now); warning != "" {
+		logger.Print(warning)
 	}
 
 	eps, err := parseAdvertise(*advertise, *listen, *tlsCert != "")
@@ -246,29 +273,11 @@ func serve() {
 		logger.Fatalf("listen: %v", err)
 	}
 
-	// Periodic cleanup: counts only in logs, never identifiers.
 	go func() {
 		t := time.NewTicker(*sweepEvery)
 		defer t.Stop()
 		for range t.C {
-			r, err := st.Sweep(context.Background(), time.Now())
-			if err != nil {
-				logger.Printf("sweep failed")
-				continue
-			}
-			nb, err := blobs.Sweep(context.Background(), time.Now())
-			if err != nil {
-				logger.Printf("blob sweep failed")
-			}
-			np, err := st.SweepPairs(context.Background(), time.Now())
-			if err != nil {
-				logger.Printf("pairing sweep failed")
-			}
-			metrics.EnvelopesSwept.Add(r.Envelopes)
-			metrics.BlobsSwept.Add(nb)
-			if r.Envelopes > 0 || r.Invites > 0 || nb > 0 || np > 0 {
-				logger.Printf("sweep: %d envelope(s), %d invite(s), %d blob(s), %d pairing(s) removed", r.Envelopes, r.Invites, nb, np)
-			}
+			sweepOnce(context.Background(), st, blobs, logger, time.Now())
 		}
 	}()
 
@@ -282,7 +291,8 @@ func serve() {
 	if err := writeFileAtomic(filepath.Join(*dataDir, advertisedFile), []byte(eps[0].URL+"\n")); err != nil {
 		logger.Printf("could not record the advertised endpoint for invite links: %v", err)
 	}
-	logger.Printf("listening on %s, endpoint list sequence %d", ln.Addr(), seq)
+	logger.Printf("listening on %s, endpoint list sequence %d, realm %x, noise key %s",
+		ln.Addr(), seq, id.ID, id.NoiseFingerprint())
 
 	// Health and metrics on their own listener, only when asked for.
 	if *adminListen != "" {
@@ -299,10 +309,7 @@ func serve() {
 		logger.Printf("admin listening on %s (%s, %s)", adminLn.Addr(), server.HealthPath, server.MetricsPath)
 	}
 
-	httpSrv := &http.Server{
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	httpSrv := channelServer(srv.Handler())
 	var serveErr error
 	if *tlsCert != "" {
 		// TLS served here, for a realm reached directly instead of through
@@ -315,6 +322,55 @@ func serve() {
 	}
 	if serveErr != nil && serveErr != http.ErrServerClosed {
 		logger.Fatalf("serve: %v", serveErr)
+	}
+}
+
+// loadIdentity creates the realm's keys on the first start and never again: a
+// new key in a realm with members would lock every device out, silently. It
+// runs before the database is opened, so a refusal leaves everything as it was.
+func loadIdentity(dataDir string) (*realm.Identity, error) {
+	id, err := realm.Load(dataDir)
+	if !errors.Is(err, realm.ErrMissingKey) {
+		return id, err
+	}
+	used, checkErr := realm.Served(dataDir)
+	if checkErr == nil && !used {
+		used, checkErr = store.HasMembers(filepath.Join(dataDir, backupDB))
+	}
+	if checkErr != nil {
+		return nil, fmt.Errorf("%w, and it is not known whether anybody joined this realm: %w", err, checkErr)
+	}
+	if used {
+		return nil, fmt.Errorf("%w. A new key would lock out every device. Restore the file from a backup; "+
+			"if there is none, start with a new, empty data directory and set up every device again.", err)
+	}
+	return realm.Create(dataDir)
+}
+
+// clockWarning says when the clock cannot be right. Numbering follows it, and
+// after a restore a slow clock would number new messages below what clients
+// have already read. seq is the endpoint sequence just taken: it is ahead of
+// the clock when an earlier start saw a later time.
+func clockWarning(seq uint64, now time.Time) string {
+	const oldestClock = 1_700_000_000 // Below this, seq counted starts.
+	behind := int64(seq) - 1 - now.Unix()
+	if now.Year() >= 2026 && (seq <= oldestClock || behind <= 60) {
+		return ""
+	}
+	return fmt.Sprintf("the clock looks wrong (%s): set it and restart the relay, or after restoring a backup clients may miss new messages",
+		now.UTC().Format(time.RFC3339))
+}
+
+// channelServer carries the WebSocket channel. Every client opens it with an
+// HTTP/1.1 upgrade, so nothing else is offered: with TLS served here, Go would
+// also negotiate HTTP/2, which no client uses.
+func channelServer(handler http.Handler) *http.Server {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		Protocols:         protocols,
 	}
 }
 

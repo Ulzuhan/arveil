@@ -95,16 +95,62 @@ func TestMailboxCapabilitiesAndEnvelopeLifecycle(t *testing.T) {
 	}
 }
 
+// fill puts `count` envelopes of `size` bytes in a mailbox in one statement.
+func fill(t *testing.T, s *Store, mb *Mailbox, count, size int, now time.Time) {
+	t.Helper()
+	if _, err := s.db.Exec(`
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO queued_envelopes (row_id, mailbox_id, seq, delivery_id, body_hash, hpke_enc, ciphertext, expires_at)
+		SELECT i, ?, i, 'fill' || i, x'00', x'', zeroblob(?), ? FROM n`,
+		count, mb.MailboxID, size, now.Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE mailboxes SET next_seq = ? WHERE mailbox_id = ?`, count+1, mb.MailboxID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMailboxQueueBound(t *testing.T) {
 	s, ctx, now := memberStore(t)
 	mb, _ := s.CreateMailbox(ctx, []byte{1, 1}, []byte{1, 4}, now)
-	for i := 0; i < MaxMailboxQueue; i++ {
-		if _, err := s.PutEnvelope(ctx, mb.MailboxID, []byte{byte(i >> 8), byte(i)}, []byte("e"), []byte("c"), 0, now); err != nil {
-			t.Fatal(err)
-		}
+	fill(t, s, mb, MaxMailboxQueue-1, 1, now)
+	if _, err := s.PutEnvelope(ctx, mb.MailboxID, []byte("last"), []byte("e"), []byte("c"), 0, now); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := s.PutEnvelope(ctx, mb.MailboxID, []byte("overflow"), []byte("e"), []byte("c"), 0, now); !errors.Is(err, ErrMailboxFull) {
 		t.Fatalf("queue bound: %v", err)
+	}
+	// Reading makes room again.
+	if err := s.AckEnvelopes(ctx, mb.MailboxID, [][]byte{[]byte("last")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutEnvelope(ctx, mb.MailboxID, []byte("overflow"), []byte("e"), []byte("c"), 0, now); err != nil {
+		t.Fatalf("after an ack: %v", err)
+	}
+}
+
+func TestMailboxByteBound(t *testing.T) {
+	if (mailboxBytesFrom-1)*(MaxEnvelopeBytes+64) > MaxMailboxBytes {
+		t.Fatal("a queue whose size is not added up can exceed the limit")
+	}
+	s, ctx, now := memberStore(t)
+	mb, _ := s.CreateMailbox(ctx, []byte{1, 1}, []byte{1, 4}, now)
+	const count = MaxMailboxBytes/MaxEnvelopeBytes - 1
+	fill(t, s, mb, count, MaxEnvelopeBytes, now)
+	left := MaxMailboxBytes - count*MaxEnvelopeBytes
+	put := func(id string, size int) error {
+		_, err := s.PutEnvelope(ctx, mb.MailboxID, []byte(id), []byte{}, make([]byte, size), 0, now)
+		return err
+	}
+	if err := put("largest", MaxEnvelopeBytes); err != nil {
+		t.Fatal(err)
+	}
+	left -= MaxEnvelopeBytes
+	if err := put("too much", left+1); !errors.Is(err, ErrMailboxFull) {
+		t.Fatalf("byte bound: %v", err)
+	}
+	if err := put("exact", left); err != nil {
+		t.Fatalf("up to the bound: %v", err)
 	}
 }
 
