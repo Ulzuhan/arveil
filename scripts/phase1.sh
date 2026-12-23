@@ -143,7 +143,8 @@ grep -q "endpoint: ws://127.0.0.1:$PORT/v1/channel (earlier endpoints unreachabl
 grep -q "published: 1" "$DATA/ep2" || fail "message not published through the fallback endpoint"
 "$CLI" chat sync --data-dir "$DATA/bob" "$BOOTSTRAP" > "$DATA/ep3"
 grep -q "message: llego por el segundo endpoint" "$DATA/ep3" || fail "bob did not receive through the fallback"
-"$CLI" status --data-dir "$DATA/bob" | tee "$DATA/ep4" | grep -q "$DEAD_PORT" || fail "status does not list both endpoints"
+"$CLI" status --data-dir "$DATA/bob" > "$DATA/ep4"
+grep -q "$DEAD_PORT" "$DATA/ep4" || fail "status does not list both endpoints"
 
 step "M1.5 attachments: a 1 MiB file round-trips with matching hash; the relay stores only ciphertext"
 head -c 1048576 /dev/urandom > "$DATA/photo.bin"
