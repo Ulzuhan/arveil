@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCreateMakesKeysOnceAndLoadMakesNone(t *testing.T) {
@@ -74,10 +75,49 @@ func TestServedOnlyAfterASequence(t *testing.T) {
 	if served, err := Served(dir); err != nil || served {
 		t.Fatalf("a new realm counts as served: %v", err)
 	}
-	if _, err := id.NextSequence(); err != nil {
+	if _, err := id.NextSequence(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if served, err := Served(dir); err != nil || !served {
 		t.Fatalf("not served after a sequence: %v", err)
+	}
+}
+
+func TestTheEndpointSequenceFollowsTheClockAndNeverGoesBack(t *testing.T) {
+	id, err := Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func(at int64) uint64 {
+		t.Helper()
+		seq, err := id.NextSequence(time.Unix(at, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+	path := filepath.Join(id.dir, sequenceFile)
+	store := func(value string) {
+		if err := os.WriteFile(path, []byte(value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store("41") // What an earlier relay counted.
+	const now = 1_800_000_000
+	if got := next(now); got != now {
+		t.Fatalf("first start: %d", got)
+	}
+	if got := next(now); got != now+1 {
+		t.Fatalf("second start in the same second: %d", got)
+	}
+	if got := next(now - 5000); got != now+2 {
+		t.Fatalf("clock set back: %d", got)
+	}
+	store("41") // Restored from an old backup.
+	if got := next(now + 60); got != now+60 {
+		t.Fatalf("after a restore: %d", got)
+	}
+	if got := next(-5); got != now+61 {
+		t.Fatalf("clock before 1970: %d", got)
 	}
 }

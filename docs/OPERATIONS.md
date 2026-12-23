@@ -130,17 +130,37 @@ systemctl stop arveil-relay
 
 Before replacing the directory, compare both directories' keys at
 `server-secrets/realm-signing.key` and `realm-noise.key` without printing their
-contents. They must belong to the same realm. Preserve the **highest known
-counter** from `server-secrets/endpoint-sequence` (a decimal integer) in the
-restored directory, including starts after the backup. Retain ownership and
-mode 0600. Do not lower the counter or clear clients' stored keys/lists. The
-next startup increments it and signs a new list. If post-backup state was lost,
-recover that known maximum before claiming endpoint refresh works; do not guess.
+contents. They must belong to the same realm. Retain ownership and mode 0600.
+**Check that the server's clock is right before starting the relay**: on every
+start it raises its two counters to the current time, which puts them above
+anything clients saw after the backup. One numbers the endpoint list, and
+clients refuse a list with a lower number; the other numbers the messages of
+each mailbox, and a client never fetches a message numbered below what it has
+already read. The relay logs a warning if the clock looks wrong. Do not lower a
+counter or clear clients' stored keys or lists.
 
-Otherwise a client retains its newest list and rejects the older one: it may
-still connect through its known route, but does not accept the restored update.
-After preserving the counter, swap directories and start the binary compatible
-with the backup's schema:
+Relays up to v0.2.0, and builds up to commit `d2417aa`, do not do this. To
+restore into one of them, with the relay stopped:
+
+1. Write in the restored `server-secrets/endpoint-sequence` (a decimal integer)
+   the highest value it ever had, including starts after the backup. If it was
+   lost, recover it before claiming that endpoint refresh works; do not guess.
+2. With the clock right, run one of these on the restored `realm.db` with
+   `sqlite3`. For schema 7:
+
+   ```
+   UPDATE mailboxes SET next_seq = MAX(next_seq, CAST(strftime('%s','now') AS INTEGER) << 20);
+   ```
+
+   For schema 5 (v0.2.0), which numbers all mailboxes together:
+
+   ```
+   UPDATE sqlite_sequence SET seq = MAX(seq, CAST(strftime('%s','now') AS INTEGER) << 20) WHERE name = 'envelopes';
+   ```
+
+   `SELECT MAX(version) FROM schema_migrations;` says which schema it is.
+
+Then swap directories and start the binary compatible with the backup's schema:
 
 ```
 mv /var/lib/arveil /var/lib/arveil.old && mv /var/lib/arveil.new /var/lib/arveil

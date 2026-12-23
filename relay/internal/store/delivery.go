@@ -456,6 +456,17 @@ func (s *Store) PutEnvelope(ctx context.Context, mailboxID, deliveryID, hpkeEnc,
 	return &PutResult{EffectiveExpiry: expiry, WasEmpty: queued == 0}, nil
 }
 
+// RaiseSeqFloor makes every mailbox number its next envelope from `now`, or
+// from where it was if that is higher. The relay calls it once per start: a
+// restored backup carries counters older than the cursors clients hold, and an
+// envelope numbered below a cursor would never be fetched. The floor is the
+// same for every mailbox and says when the relay started, not when anything
+// arrived (ADR-015 part 1), so it must never be taken at arrival.
+func (s *Store) RaiseSeqFloor(ctx context.Context, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE mailboxes SET next_seq = MAX(next_seq, ?)`, now.Unix()<<20)
+	return err
+}
+
 // Envelope is one queued item as returned to the owner.
 type Envelope struct {
 	Seq        uint64

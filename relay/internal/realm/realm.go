@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/flynn/noise"
 
@@ -114,10 +115,11 @@ func (i *Identity) SigningPublic() ed25519.PublicKey {
 	return i.SigningKey.Public().(ed25519.PublicKey)
 }
 
-// NextSequence increments and persists the endpoint list sequence.
-// Phase 0: bumped on every start, which is monotonic and good enough until
-// the list becomes operator-edited configuration.
-func (i *Identity) NextSequence() (uint64, error) {
+// NextSequence raises and persists the endpoint list sequence, on every start.
+// Clients refuse a list whose number is not above the last one they saw, so it
+// follows the clock: a realm restored from a backup continues above whatever
+// it had signed since, without anybody keeping the counter by hand.
+func (i *Identity) NextSequence(now time.Time) (uint64, error) {
 	path := filepath.Join(i.dir, sequenceFile)
 	var seq uint64
 	if b, err := os.ReadFile(path); err == nil {
@@ -127,7 +129,7 @@ func (i *Identity) NextSequence() (uint64, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return 0, err
 	}
-	seq++
+	seq = max(seq+1, uint64(max(now.Unix(), 0)))
 	if err := writeAtomic(path, []byte(fmt.Sprintf("%d\n", seq)), 0o600); err != nil {
 		return 0, err
 	}

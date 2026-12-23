@@ -221,9 +221,16 @@ func serve() {
 	if err != nil {
 		logger.Fatalf("blobs: %v", err)
 	}
-	seq, err := id.NextSequence()
+	now := time.Now()
+	if err := st.RaiseSeqFloor(context.Background(), now); err != nil {
+		logger.Fatalf("mailbox numbering: %v", err)
+	}
+	seq, err := id.NextSequence(now)
 	if err != nil {
 		logger.Fatalf("endpoint sequence: %v", err)
+	}
+	if warning := clockWarning(seq, now); warning != "" {
+		logger.Print(warning)
 	}
 
 	eps, err := parseAdvertise(*advertise, *listen, *tlsCert != "")
@@ -338,6 +345,20 @@ func loadIdentity(dataDir string) (*realm.Identity, error) {
 			"if there is none, start with a new, empty data directory and set up every device again.", err)
 	}
 	return realm.Create(dataDir)
+}
+
+// clockWarning says when the clock cannot be right. Numbering follows it, and
+// after a restore a slow clock would number new messages below what clients
+// have already read. seq is the endpoint sequence just taken: it is ahead of
+// the clock when an earlier start saw a later time.
+func clockWarning(seq uint64, now time.Time) string {
+	const oldestClock = 1_700_000_000 // Below this, seq counted starts.
+	behind := int64(seq) - 1 - now.Unix()
+	if now.Year() >= 2026 && (seq <= oldestClock || behind <= 60) {
+		return ""
+	}
+	return fmt.Sprintf("the clock looks wrong (%s): set it and restart the relay, or after restoring a backup clients may miss new messages",
+		now.UTC().Format(time.RFC3339))
 }
 
 // channelServer carries the WebSocket channel. Every client opens it with an

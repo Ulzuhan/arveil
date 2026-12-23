@@ -133,18 +133,40 @@ systemctl stop arveil-relay
 
 Antes de sustituir el directorio, compara sin imprimir sus contenidos las claves
 `server-secrets/realm-signing.key` y `realm-noise.key` de ambos directorios.
-Deben pertenecer al mismo realm. Conserva en el restaurado el **mayor contador
-conocido** de `server-secrets/endpoint-sequence` (entero decimal), incluidos
-arranques posteriores al backup. Mantén propietario y modo 0600. No rebajes el
-contador ni borres las claves/listas guardadas por los clientes. El siguiente
-arranque incrementa ese valor y firma una lista nueva. Si se perdió el estado
-posterior al backup, hay que recuperar ese máximo conocido antes de afirmar
-que la actualización de endpoints funciona; no adivinar un valor.
+Deben pertenecer al mismo realm. Mantén propietario y modo 0600. **Comprueba que
+el reloj del servidor está en hora antes de arrancar el relay**: en cada arranque
+sube sus dos contadores a la hora actual, y así quedan por encima de todo lo que
+los clientes vieron después de la copia. Uno numera la lista de endpoints, y los
+clientes rechazan una lista con un número menor; el otro numera los mensajes de
+cada buzón, y un cliente nunca descarga un mensaje con un número menor que el
+último que leyó. El relay deja un aviso en el registro si el reloj parece
+equivocado. No rebajes ningún contador ni borres las claves o listas guardadas
+por los clientes.
 
-Sin este paso un cliente conserva su lista más reciente y rechaza la antigua:
-puede seguir conectado por su ruta conocida, pero no acepta la actualización
-restaurada. Una vez conservado el contador, intercambia los directorios y
-arranca con el binario compatible con el esquema del backup:
+Los relays hasta v0.2.0, y las compilaciones hasta el commit `d2417aa`, no lo
+hacen. Para restaurar en uno de ellos, con el relay parado:
+
+1. Escribe en el `server-secrets/endpoint-sequence` restaurado (un entero
+   decimal) el valor más alto que haya tenido, incluidos los arranques
+   posteriores a la copia. Si se perdió, hay que recuperarlo antes de afirmar que
+   la actualización de endpoints funciona; no adivines un valor.
+2. Con el reloj en hora, ejecuta una de estas órdenes sobre el `realm.db`
+   restaurado con `sqlite3`. Para el esquema 7:
+
+   ```
+   UPDATE mailboxes SET next_seq = MAX(next_seq, CAST(strftime('%s','now') AS INTEGER) << 20);
+   ```
+
+   Para el esquema 5 (v0.2.0), que numera todos los buzones juntos:
+
+   ```
+   UPDATE sqlite_sequence SET seq = MAX(seq, CAST(strftime('%s','now') AS INTEGER) << 20) WHERE name = 'envelopes';
+   ```
+
+   `SELECT MAX(version) FROM schema_migrations;` dice qué esquema es.
+
+Después intercambia los directorios y arranca con el binario compatible con el
+esquema de la copia:
 
 ```
 mv /var/lib/arveil /var/lib/arveil.old && mv /var/lib/arveil.new /var/lib/arveil
