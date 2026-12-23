@@ -49,8 +49,9 @@ python3 scripts/package_clients.py build macos
 ```
 
 La versión y el número de compilación se leen de `clients/flutter/pubspec.yaml`.
-Incrementa ese número para actualizar, o usa `--build-number 3`. Los números
-de Android deben aumentar. `--flutter` acepta la ruta del ejecutable Flutter.
+Es la compilación de la última beta publicada. Para la siguiente, indica un
+`--build-number` mayor; Android no instala una compilación menor sobre la actual.
+Después de publicar, sube el número de `pubspec.yaml` con un PR. `--flutter` acepta la ruta del ejecutable Flutter.
 `--allow-dirty` es solo para candidatos locales sin publicar y queda registrado
 en sus metadatos. La versión y el commit también llegan a la app
 (`--dart-define`), que los muestra en su informe de diagnóstico; una

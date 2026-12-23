@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -274,6 +275,7 @@ class ReleaseClientsTests(unittest.TestCase):
                 self.assertEqual(calls, ["upload", "edit"] if days is None else ["delete-asset", "upload", "edit"])
                 sequence = 5 if days is None else 6
                 self.assertIn(f"MIN_SEQUENCE to {sequence} in .github", output.getvalue())
+                self.assertIn("version to 0.1.0+21 in clients/flutter/pubspec.yaml", output.getvalue())
                 self.assertEqual(mocks["publish_web"].call_args.args[1].name, f"clients-beta-{sequence}.json")
                 self.assertFalse(mocks["publish_web"].call_args.kwargs["archive"])
                 mocks["bump_cask"].assert_called_once()
@@ -330,6 +332,13 @@ class ReleaseClientsTests(unittest.TestCase):
         item["assets"][-1]["digest"] = "sha256:" + "0" * 64
         with self.assertRaisesRegex(release.ReleaseError, "check it on GitHub"):
             self.publish()
+
+    def test_the_default_build_is_the_latest_published_beta(self):
+        # With a lower default, a locally built APK does not install over the beta.
+        checkout = Path(release.__file__).resolve().parents[1]
+        published = re.findall(r"\b\d+\.\d+\.\d+\+(\d+)", (checkout / "docs/BETA_READINESS.md").read_text())
+        default = re.search(r"^version: .*\+(\d+)$", (checkout / "clients/flutter/pubspec.yaml").read_text(), re.M)
+        self.assertEqual(int(default[1]), max(map(int, published)))
 
     def test_the_revision_must_be_on_main(self):
         answers = {("git", "rev-parse", "HEAD"): "h" * 40 + "\n",

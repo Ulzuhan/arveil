@@ -53,10 +53,11 @@ python3 scripts/package_clients.py build macos
 ```
 
 The version and default build number come from `clients/flutter/pubspec.yaml`.
-For the next update, increment its build number, or pass `--build-number 3`.
-Keep Android build numbers increasing. `--flutter` accepts an explicit Flutter
-executable. `--allow-dirty` is only for unpublished local candidates and is
-recorded in their metadata. The version and commit also reach the app
+It is the build of the latest published beta. For the next one, pass a higher
+`--build-number`; Android does not install a lower build over the current one.
+After publishing, raise the number in `pubspec.yaml` with a pull request.
+`--flutter` accepts an explicit Flutter executable. `--allow-dirty` is only for
+unpublished local candidates and is recorded in their metadata. The version and commit also reach the app
 (`--dart-define`), which shows them in its diagnostic report; a local build
 without the script says "local build".
 

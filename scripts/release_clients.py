@@ -592,12 +592,13 @@ def publish(args):
     if tap:
         bump_cask(tap, args.tag, version, build, packages["macos"][0])
     print("Done.")
-    reminders(feed_payload(feed, channel)["sequence"])
+    reminders(feed_payload(feed, channel)["sequence"], f"{version}+{build}")
 
 
-def reminders(sequence):
+def reminders(sequence, version=None):
     """What is left once an announcement is on the website."""
-    print(f"Open a pull request that sets MIN_SEQUENCE to {sequence} in .github/workflows/update-feed.yml.")
+    also = f" and version to {version} in clients/flutter/pubspec.yaml" if version else ""
+    print(f"Open a pull request that sets MIN_SEQUENCE to {sequence} in .github/workflows/update-feed.yml{also}.")
 
 
 # --- Website and Homebrew ---------------------------------------------------
