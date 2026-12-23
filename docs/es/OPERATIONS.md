@@ -183,7 +183,7 @@ Restaurar una copia antigua es visible para los clientes en vez de silencioso: u
 
 ## Actualizaciones
 
-Haz una copia con el binario que está funcionando, para, sustituye el binario y arranca. El esquema solo se migra al arrancar el relay; `backup`, `invite` y `make-owner` no lo hacen nunca, y las dos últimas rechazan una base con otro esquema. Conserva el binario anterior hasta que la familia haya usado el nuevo, porque no hay camino de vuelta para la base de datos.
+Haz una copia con el binario que está funcionando, para, sustituye el binario y arranca. El esquema solo se migra al arrancar el relay; `backup`, `invite` y `make-owner` no lo hacen nunca, y las dos últimas rechazan una base con otro esquema. Conserva el binario anterior hasta que la familia haya usado el nuevo, porque la base de datos no puede volver a un esquema anterior. Entre relays con el mismo esquema, para volver atrás basta el binario anterior sobre los mismos datos: la integración continua lo ensaya entre esta versión y `d2417aa`, los dos en el esquema 7.
 
 Antes de migrar, el relay copia la base tal como estaba en `realm.db.pre-v7`, dentro del directorio de datos (el número es el del esquema nuevo), y anota la ruta en el registro. Si no puede hacer la copia, ni migra ni arranca. Solo contiene la base, así que no sustituye a la copia de seguridad. Bórrala a mano cuando la versión nueva lleve un tiempo funcionando: conserva mensajes cifrados y metadatos que el relay ya ha eliminado.
 
