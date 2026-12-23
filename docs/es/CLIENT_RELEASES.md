@@ -35,7 +35,7 @@ directorio. Las contraseñas se generan aleatoriamente y no pasan por los
 argumentos de los comandos. El certificado solo contiene datos del proyecto.
 
 Antes de publicar, conserva una copia cifrada de **ambos archivos** fuera del
-checkout. Reutiliza esa clave en todas las actualizaciones: perderla impide
+checkout y [comprueba que se puede restaurar](#copiar-los-archivos-de-firma). Reutiliza esa clave en todas las actualizaciones: perderla impide
 actualizar los APK instalados. No la regeneres por compilación ni la subas a
 Git, releases o registros públicos. El comando no reemplaza un directorio de
 firma existente. Referencia: [firma de aplicaciones Android](https://developer.android.com/studio/publish/app-signing).
@@ -51,9 +51,9 @@ python3 scripts/package_clients.py build macos
 La versión y el número de compilación se leen de `clients/flutter/pubspec.yaml`.
 Es la compilación de la última beta publicada. Para la siguiente, indica un
 `--build-number` mayor; Android no instala una compilación menor sobre la actual.
-Después de publicar, sube el número de `pubspec.yaml` con un PR. `--flutter` acepta la ruta del ejecutable Flutter.
-`--allow-dirty` es solo para candidatos locales sin publicar y queda registrado
-en sus metadatos. La versión y el commit también llegan a la app
+Después de publicar, sube el número de `pubspec.yaml` con un PR. `--flutter`
+acepta la ruta del ejecutable Flutter. `--allow-dirty` es solo para candidatos
+locales sin publicar y queda registrado en sus metadatos. La versión y el commit también llegan a la app
 (`--dart-define`), que los muestra en su informe de diagnóstico; una
 compilación local sin el script dice «local build».
 
@@ -178,6 +178,51 @@ Las secciones siguientes describen los mismos pasos a mano.
 Ejecuta `python3 scripts/release_clients.py renew --tag clients-v0.1.0-beta.7` en el equipo de firma con el registro de secuencias. El comando usa los paquetes de `dist/` y las notas de `.local/releases/`. Si ya no están, descarga los archivos publicados y solo los acepta si coinciden con la oferta firmada y con la release. Un paquete local que no coincide con sus sumas detiene la renovación. El comando comprueba los artefactos y la oferta del repositorio web. Cuando quedan 30 días de vigencia o menos, o después de caducar, firma la secuencia siguiente, válida durante 60 días, con la clave configurada. Si la URL pública devuelve HTTP 404, el comando puede reponer un anuncio vigente o renovar uno próximo a caducar usando la revisión web contrastada con el registro de firmas. Otro cuerpo de respuesta o un error HTTP inesperado detiene una firma nueva. Tras el despliegue, comprobar de nuevo la URL desde la build publicada. La frase de paso se introduce en el terminal. Al reintentar se reutiliza el recibo firmado. La release inmutable de GitHub conserva su adjunto original. El repositorio web guarda el recibo por secuencia y publica los mismos bytes en la ruta estable del canal. El workflow `Beta update feed` comprueba diariamente la firma y la vigencia desde la distribución fijada en la build 28. Abre la issue «Renew the signed update announcement» cuando quedan 21 días, se pone en rojo con 7 y cierra la issue cuando el anuncio vuelve a estar vigente. GitHub detiene los workflows programados tras 60 días sin actividad en el repositorio, así que apunta también la fecha en un calendario.
 
 Después de cada firma, abre un PR que suba `MIN_SEQUENCE`, en `.github/workflows/update-feed.yml`, a la secuencia recién publicada. El tag de referencia y el SHA-256 de su `BUILD-android.json` identifican la URL de actualizaciones, la clave pública y el canal. Cámbialos solo si cambia alguna de esas tres cosas en una build publicada. El hash se escribe a mano a propósito, porque detecta un archivo sustituido.
+
+## Copiar los archivos de firma
+
+Todo lo necesario para publicar la versión siguiente está en carpetas que Git
+ignora, en un solo equipo. Guarda fuera de él dos copias cifradas y separadas:
+
+- la de Android: `android-release.keystore` y `android-signing.json`, y la clave de subida a Google Play si es distinta;
+- la de actualizaciones: `update.pem`, `sequences.json`, `.local/distribution.json`, `.local/release.json` y `.local/releases/`.
+
+La contraseña de la clave de actualizaciones va en un gestor de contraseñas, no
+en la copia.
+
+Una copia vale cuando se ha restaurado. Restaura las dos en una carpeta temporal
+fuera del checkout, en este equipo o en otro con los mismos archivos de trabajo:
+
+```sh
+python3 scripts/release_clients.py doctor --restored <carpeta>
+```
+
+El comando compara las claves, el registro, la configuración y las notas
+restauradas con las que están en uso, estén donde estén dentro de la carpeta.
+Pide la contraseña y comprueba que la clave de actualizaciones restaurada es la
+que aceptan las apps publicadas. Después guarda la fecha y las últimas
+secuencias firmadas en `.local/backup-check.json`. Borra la carpeta temporal al
+terminar. No usa la red ni firma nada; no ensayes con `client_updates.py sign`,
+porque produciría un anuncio auténtico.
+
+Cada firma cambia el registro. Hasta que actualices la copia y repitas la orden,
+`python3 scripts/release_clients.py doctor` termina con un error que nombra las
+secuencias que le faltan a la copia. No puede comprobar una clave de Google Play
+separada.
+
+Un `android-signing.json` anterior a este cambio guarda la ruta absoluta del
+almacén. Sustitúyela por `"keystore": "android-release.keystore"` para que una
+copia restaurada use su propio almacén.
+
+### Si se pierde o roban una clave
+
+| Qué ocurre | Consecuencia | Qué hacer |
+|---|---|---|
+| Se pierde la clave de Android | Ningún APK nuevo se instala sobre los actuales. No tiene arreglo | Restaurar la copia. Sin copia, publicar una app nueva con otra clave; cada persona restaura en ella su kit de recuperación y su archivo de historial |
+| Roban la clave de Android | Alguien puede crear un APK que Android acepta como actualización, aunque la app no lo ofrece sin la clave de actualizaciones | Avisar por los canales del proyecto y planificar el paso a una app nueva. No firmar más versiones con esa clave |
+| Se pierde la clave de actualizaciones o su contraseña | Los clientes no aceptan más anuncios | Publicar una build con otra clave pública, firmada con la clave de Android e instalada a mano una vez |
+| Roban la clave de actualizaciones | Con control de la web, alguien puede anunciar otro paquete. Android lo rechaza por su certificado; en macOS no hay una segunda barrera | Retirar el anuncio de la web, avisar y publicar una build con otra clave |
+| Se pierde solo el registro de secuencias | `renew` y `publish` se detienen | Restaurarlo. Sin copia, firmar a mano con un `--sequence` mayor que el último publicado |
 
 ## Preparar el borrador en GitHub
 

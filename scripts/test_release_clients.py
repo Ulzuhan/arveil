@@ -17,6 +17,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import client_updates
 import release_clients as release
 
 REVISION = "a" * 40
@@ -54,7 +55,9 @@ class ReleaseClientsTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        for name, value in (("ROOT", self.root), ("RELEASES", self.root / ".local/releases")):
+        for name, value in (("ROOT", self.root), ("RELEASES", self.root / ".local/releases"),
+                            ("CONFIG", self.root / ".local/release.json"),
+                            ("BACKUP_CHECK", self.root / ".local/backup-check.json")):
             patcher = patch.object(release, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -554,6 +557,77 @@ class ReleaseClientsTests(unittest.TestCase):
             release.renew_current(config, web, TAG, self.root)
         run.assert_not_called()
         signer.assert_not_called()
+
+    def test_doctor_asks_for_a_restored_backup_after_every_signature(self):
+        local = self.root / ".local"
+        keys, updates = local / "signing", local / "update-signing"
+        keys.mkdir()
+        updates.mkdir()
+        old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, old_umask)
+        (keys / "android.keystore").write_bytes(b"test fixture")
+        (keys / "android-signing.json").write_text(json.dumps({"keystore": "android.keystore",
+            "store_password": "fixture-secret", "key_alias": "fixture", "key_password": "fixture-secret"}))
+        key = updates / "update.pem"
+        passphrase = self.enterContext(patch.object(client_updates, "read_passphrase", return_value=b"a test passphrase"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            client_updates.init_key(argparse.Namespace(key=key, openssl="openssl"))
+        (local / "distribution.json").write_text(json.dumps(
+            {"ARVEIL_UPDATE_CHANNEL": "beta", "ARVEIL_UPDATE_PUBLIC_KEY": client_updates.public_key("openssl", key, b"a test passphrase")}))
+        (local / "release.json").write_text(json.dumps({"signing_config": ".local/signing/android-signing.json",
+            "update_config": ".local/distribution.json", "update_key": ".local/update-signing/update.pem"}))
+        (release.RELEASES / f"{TAG}-app-notes.txt").write_text("beta")
+
+        def record(*sequences):
+            (updates / "sequences.json").write_text(json.dumps(
+                {"schema": 1, "channels": {"beta": [{"sequence": s} for s in sequences]}}))
+
+        def doctor(restored=None):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                release.doctor(argparse.Namespace(restored=restored))
+            return output.getvalue()
+
+        def refused(reason, restored=None):
+            with self.assertRaisesRegex(release.ReleaseError, reason) as failure:
+                doctor(restored)
+            for private in ("fixture-secret", str(self.root)):
+                self.assertNotIn(private, str(failure.exception))
+        record(8, 9)
+        refused("No restored backup")
+        # The files in use are not a backup of themselves.
+        refused("file in use", local)
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / "copy"
+            shutil.copytree(local, copy)
+            for changed in (copy / "signing/android.keystore", copy / "update-signing/update.pem",
+                            copy / "update-signing/sequences.json", copy / f"releases/{TAG}-app-notes.txt"):
+                with self.subTest(changed=changed.name):
+                    original = changed.read_bytes()
+                    changed.write_bytes(original + b"\n")
+                    refused(f"{changed.name} differs", copy)
+                    changed.unlink()
+                    refused(f"{changed.name} is missing", copy)
+                    changed.write_bytes(original)
+            passphrase.return_value = b"another passphrase"
+            refused("check the passphrase", copy)
+            passphrase.return_value = b"a test passphrase"
+            with patch.object(client_updates, "public_key", return_value="another key"):
+                refused("not the one the published apps trust", copy)
+            refused("No restored backup")
+            self.assertIn("restored and checked on", doctor(copy))
+            self.assertIn("restored and checked on", doctor())
+            record(8, 9, 10, 11)
+            refused("beta 10, beta 11")
+            refused("sequences.json differs", copy)
+        record(8)
+        refused("ends before sequence 9")
+        record(8, 9)
+        doctor()
+        key.chmod(0o644)
+        refused("chmod 600")
+        key.unlink()
+        refused("update.pem is missing")
 
     def clone_that_rejects_once(self, name, files):
         """A working clone whose origin refuses the first push, as a network failure would."""

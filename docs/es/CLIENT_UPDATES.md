@@ -193,7 +193,9 @@ restablece: recupéralo de una copia de seguridad o corrígelo a mano. La
 entrada se escribe de forma atómica, con modo 0600, solo después de verificar
 la firma y antes del archivo de salida, así que un fallo al escribir puede
 saltarse un número, pero nunca reutilizarlo; los clientes aceptan huecos. Haz
-copia de seguridad del registro junto con la clave.
+copia de seguridad del registro junto con la clave y
+[compruébala](CLIENT_RELEASES.md#copiar-los-archivos-de-firma) después de cada
+firma.
 
 La herramienta comprueba los hashes del paquete, los metadatos de compilación
 limpia, que la distribución y la clave concuerden y que la URL del recurso de
@@ -308,7 +310,8 @@ con la clave pública nueva, que la gente instala a mano una vez, como explica
 la [ADR-010](adr/ADR-010-distribution-and-updates.md); nunca restablezcas el
 estado de actualización ni pidas a la gente que reinstale desde cero. Perder la
 clave de actualización o su frase de contraseña solo deja esta rotación, y esa
-build debe firmarse con la clave de Android existente. La comprobación actual del certificado Android exige a
+build debe firmarse con la clave de Android existente.
+[Qué hacer en cada caso](CLIENT_RELEASES.md#si-se-pierde-o-roban-una-clave). La comprobación actual del certificado Android exige a
 propósito los mismos firmantes actuales y no implementa la migración por
 linaje de la clave de firma del APK.
 

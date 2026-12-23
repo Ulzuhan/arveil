@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare and publish a client release with two commands.
+"""Prepare and publish a client release, and keep its announcement alive.
 
   prepare  builds (or reuses) both packages for the checked-out revision,
            stages them and creates a draft prerelease on GitHub. Nothing is
@@ -9,7 +9,10 @@
            the announcement and the download links on the website, deploys it
            and bumps the Homebrew cask.
 
-Both commands can be run again after a failure: finished steps are checked,
+renew signs the current offer again before it expires, and doctor checks the
+signing files and their backup.
+
+These commands can be run again after a failure: finished steps are checked,
 not repeated. Keys never leave this machine. package_clients.py signs the APK
 locally, and client_updates.py asks for the update key's passphrase on this
 terminal. Operator paths and hosts come from the ignored .local/release.json,
@@ -31,10 +34,12 @@ import urllib.error
 import urllib.request
 
 import client_updates
+import package_clients
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / ".local/release.json"
 RELEASES = ROOT / ".local/releases"
+BACKUP_CHECK = ROOT / ".local/backup-check.json"
 TAG = re.compile(r"clients-v(\d+\.\d+\.\d+)(?:-([a-z]+)\.(\d+))?")
 PLATFORMS = (("android", ".apk"), ("macos", ".zip"))
 # What a release needs green. Any other workflow, such as the daily check of the
@@ -599,6 +604,88 @@ def reminders(sequence, version=None):
     """What is left once an announcement is on the website."""
     also = f" and version to {version} in clients/flutter/pubspec.yaml" if version else ""
     print(f"Open a pull request that sets MIN_SEQUENCE to {sequence} in .github/workflows/update-feed.yml{also}.")
+    print("If this run signed an announcement, the sequence ledger changed: update its backup, "
+          "restore it elsewhere and run doctor --restored <folder>.")
+
+
+# --- Signing files and their backup ------------------------------------------
+
+
+def signing_files(config):
+    """What a new machine needs to keep publishing. All of it is outside Git."""
+    try:
+        android = package_clients.signing_environment(config["signing_config"])["ARVEIL_ANDROID_KEYSTORE"]
+    except KeyError:
+        raise ReleaseError("The Android signing JSON is incomplete.") from None
+    except OSError:
+        raise ReleaseError("The Android signing JSON or its keystore cannot be read.") from None
+    except ValueError as error:  # Its messages name no path and no value.
+        raise ReleaseError(str(error)) from None
+    files = [config["signing_config"], Path(android), config["update_key"],
+             config["update_key"].parent / client_updates.LEDGER, config["update_config"], CONFIG]
+    for path in files:
+        if not path.is_file():
+            raise ReleaseError(f"{shown(path)} is missing.")
+    if config["update_key"].stat().st_mode & 0o077:
+        raise ReleaseError("The update key must be private (chmod 600).")
+    return files + sorted(RELEASES.glob("*-app-notes.txt"))
+
+
+def check_restored(folder, files, config):
+    """Every signing file is in [folder], identical, and the update key works."""
+    problems = []
+    for path in files:
+        copies = [p for p in folder.rglob(path.name) if p.is_file()]
+        if not copies:
+            problems.append(f"{path.name} is missing.")
+        elif any(p.samefile(path) for p in copies):
+            problems.append(f"{path.name} is the file in use, not a restored copy.")
+        elif any(sha256(p) != sha256(path) for p in copies):
+            problems.append(f"{path.name} differs from the one in use.")
+    if problems:
+        raise ReleaseError("The restored folder is not a complete copy:\n  " + "\n  ".join(problems))
+    key = next(p for p in folder.rglob(config["update_key"].name) if p.is_file())
+    try:
+        passphrase = (client_updates.read_passphrase(argparse.Namespace(passphrase_fd=None))
+                      if client_updates.encrypted(key) else None)
+        public = client_updates.public_key("openssl", key, passphrase)
+    except subprocess.CalledProcessError:
+        raise ReleaseError("The restored update key does not open; check the passphrase and OpenSSL 3.") from None
+    except ValueError as error:
+        raise ReleaseError(str(error)) from None
+    if public != update_config(config)[0].get("ARVEIL_UPDATE_PUBLIC_KEY"):
+        raise ReleaseError("The restored update key is not the one the published apps trust.")
+
+
+def doctor(args):
+    """Check the signing files and that a backup of them was restored. It uses
+    no network and changes no key."""
+    config = load_config(CONFIG)
+    files = signing_files(config)
+    try:
+        channels = client_updates.read_ledger(config["update_key"].parent / client_updates.LEDGER)["channels"]
+    except ValueError as error:
+        raise ReleaseError(str(error)) from None
+    signed = {channel: entries[-1]["sequence"] for channel, entries in sorted(channels.items())}
+    if args.restored:
+        check_restored(args.restored, files, config)
+        checked = {"schema": 1, "date": datetime.now(timezone.utc).date().isoformat(), "sequences": signed}
+        client_updates.replace_private(BACKUP_CHECK, (json.dumps(checked, indent=2) + "\n").encode())
+    again = "Restore a current backup outside this checkout and run doctor --restored <folder>."
+    try:
+        checked = json.loads(BACKUP_CHECK.read_text(encoding="utf-8"))
+        date, known = checked["date"], dict(checked["sequences"])
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ReleaseError(f"No restored backup of the signing files has been checked. {again}") from None
+    for channel, last in known.items():
+        if signed.get(channel, 0) < last:
+            raise ReleaseError(f"The {channel} ledger ends before sequence {last}, which the backup of {date} has; "
+                               "restore the ledger from it.")
+    later = [f"{channel} {entry['sequence']}" for channel, entries in sorted(channels.items())
+             for entry in entries if entry["sequence"] > known.get(channel, 0)]
+    if later:
+        raise ReleaseError(f"The backup checked on {date} lacks these signed sequences: {', '.join(later)}. {again}")
+    print(f"The signing files are in place and their backup was restored and checked on {date}.")
 
 
 # --- Website and Homebrew ---------------------------------------------------
@@ -873,6 +960,11 @@ def main():
     second.add_argument("--tag", required=True)
     second.add_argument("--yes", action="store_true", help="do not ask to type the tag before publishing")
     second.set_defaults(action=publish)
+    checkup = commands.add_parser("doctor", help="check the signing files and that their backup was restored")
+    checkup.add_argument("--restored", type=Path, metavar="FOLDER",
+                         help="a backup restored outside this checkout; compares it, checks the update key's "
+                              "passphrase and records the date")
+    checkup.set_defaults(action=doctor)
     args = parser.parse_args()
     try:
         args.action(args)
