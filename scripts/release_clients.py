@@ -37,6 +37,11 @@ RELEASES = ROOT / ".local/releases"
 TAG = re.compile(r"clients-v(\d+\.\d+\.\d+)(?:-([a-z]+)\.(\d+))?")
 PLATFORMS = (("android", ".apk"), ("macos", ".zip"))
 GOOD_CHECKS = {"success", "skipped", "neutral"}
+# An announcement lasts long enough to survive a month without the maintainer.
+# The client refuses it afterwards, which bounds how long a website can hide a
+# newer one; see ADR-010.
+VALID_DAYS = 60
+RENEW_BEFORE = timedelta(days=30)
 # The website's front end refuses Python's default User-Agent with a 403.
 AGENT = {"User-Agent": "arveil-release-check"}
 
@@ -209,6 +214,38 @@ def check_package(directory, platform, suffix, revision, build, distribution):
     return artifacts[0], info
 
 
+def package_folder(artifact, build, work):
+    """A folder in [work] laid out as package_clients.py leaves it, which is
+    what client_updates.py signs, from a package and its BUILD-<platform>.json."""
+    folder = Path(tempfile.mkdtemp(prefix="package-", dir=work))
+    for source, name in ((artifact, artifact.name), (build, "BUILD.json")):
+        shutil.copyfile(source, folder / name)
+    (folder / "SHA256SUMS.txt").write_text(
+        "".join(f"{sha256(folder / name)}  {name}\n" for name in (artifact.name, "BUILD.json")), encoding="utf-8")
+    return folder
+
+
+def published_package(repo, tag, platform, suffix, offer, digests, work):
+    """The release's own files, for a machine that no longer has dist/.
+
+    BUILD.json does not hold the package's digest, so the package is checked
+    against the signed offer, which the caller already found in the ledger."""
+    name = offer["url"].rsplit("/", 1)[-1]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+-]*", name) or not name.endswith(suffix):
+        raise ReleaseError(f"The signed announcement has no valid {platform} package name.")
+    build = f"BUILD-{platform}.json"
+    downloads = Path(tempfile.mkdtemp(prefix="download-", dir=work))
+    print(f"No local {platform} package; downloading the published one…", flush=True)
+    run(["gh", "release", "download", tag, "--repo", repo, "--pattern", name, "--pattern", build,
+         "--dir", str(downloads)])
+    artifact, build = downloads / name, downloads / build
+    if (not artifact.is_file() or artifact.stat().st_size != offer["size"] or sha256(artifact) != offer["sha256"]
+            or not build.is_file() or digests.get(build.name) != "sha256:" + sha256(build)):
+        raise ReleaseError(f"The downloaded {platform} files differ from the signed announcement or the release; "
+                           "nothing was signed.")
+    return package_folder(artifact, build, work)
+
+
 def stage(tag, packages):
     """Copy both packages and their metadata into .local/releases/<tag>/."""
     target = RELEASES / tag
@@ -324,7 +361,7 @@ def sign_packages(config, tag, repo, packages, app_notes, sequence, output):
                "--macos-package", str(packages["macos"][0].parent), "--macos-asset-url",
                f"{base}/download/{tag}/{packages['macos'][0].name}",
                "--notes", str(app_notes), "--notes-url", f"{base}/tag/{tag}",
-               "--sequence", str(sequence), "--output", str(output)]
+               "--valid-days", str(VALID_DAYS), "--sequence", str(sequence), "--output", str(output)]
     # Interactive: the update key's passphrase is typed on this terminal.
     run(command, capture=False)
     if not output.is_file():
@@ -491,12 +528,14 @@ def renew(args):
     if not web:
         raise ReleaseError("Renewal requires the website repository in the release configuration.")
     origin = run(["git", "remote", "get-url", "origin"], cwd=web["repo"]).strip()
-    with tempfile.TemporaryDirectory(prefix="arveil-feed-site-") as checkout:
-        run(["git", "clone", "--quiet", "--branch", "main", "--single-branch", "--", origin, checkout])
-        renew_current(config, dict(web, repo=Path(checkout)), args.tag)
+    with tempfile.TemporaryDirectory(prefix="arveil-renewal-") as temporary:
+        checkout = Path(temporary) / "website"
+        run(["git", "clone", "--quiet", "--branch", "main", "--single-branch", "--", origin, str(checkout)])
+        renew_current(config, dict(web, repo=checkout), args.tag, Path(temporary))
 
 
-def renew_current(config, web, tag):
+def renew_current(config, web, tag, work):
+    """[work] is a private temporary directory; its owner deletes it."""
     distribution, channel = update_config(config)
     version, label = parse_tag(tag)
     published = web["repo"] / web.get("updates", "arveil/updates") / f"clients-{channel}.json"
@@ -515,6 +554,10 @@ def renew_current(config, web, tag):
     for platform, suffix in PLATFORMS:
         offer = current["platforms"][f"{platform}-arm64"]
         directory = package_dir(version, build, platform)
+        # Only a missing folder is replaced: a local package that fails its
+        # checks stops here, because someone has to look at it.
+        if not directory.exists():
+            directory = published_package(repo, tag, platform, suffix, offer, digests, work)
         artifact, info = check_package(directory, platform, suffix, item["target_commitish"], build, distribution)
         digest = sha256(artifact)
         url = f"https://github.com/{repo}/releases/download/{tag}/{artifact.name}"
@@ -545,7 +588,7 @@ def renew_current(config, web, tag):
             raise ReleaseError("The latest signed announcement offers a different release.")
         if remaining(previous) > timedelta(0):
             feed = candidate
-    elif remaining(current) > timedelta(days=7):
+    elif remaining(current) > RENEW_BEFORE:
         try:
             check_live(web["site"], channel, published, repo, tag, packages)
         except AnnouncementMissing:
@@ -575,6 +618,9 @@ def renew_current(config, web, tag):
         sequence = latest["sequence"] + 1
         feed = directory / f"clients-{channel}-{sequence}.json"
         notes_file = RELEASES / f"{tag}-app-notes.txt"
+        if not notes_file.exists():
+            notes_file = work / "app-notes.txt"
+            notes_file.write_text(current["platforms"]["android-arm64"]["notes"], encoding="utf-8")
         if any(p["notes"] != notes_file.read_text(encoding="utf-8") for p in current["platforms"].values()):
             raise ReleaseError("The local release notes differ from the signed announcement.")
         sign_packages(config, tag, repo, packages, notes_file, sequence, feed)

@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -165,6 +166,7 @@ class ReleaseClientsTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertEqual(output.name, "clients-beta-5.json")
         self.assertEqual(command[command.index("--sequence") + 1], "5")
+        self.assertEqual(command[command.index("--valid-days") + 1], "60")
         self.assertEqual(command[command.index("--asset-url") + 1],
                          f"https://github.com/{REPO}/releases/download/{TAG}/arveil-0.1.0-21-android-arm64.apk")
         self.assertEqual(command[command.index("--notes-url") + 1], f"https://github.com/{REPO}/releases/tag/{TAG}")
@@ -231,7 +233,7 @@ class ReleaseClientsTests(unittest.TestCase):
         def sign(*args):
             sequence, path = args[-2:]
             path.parent.mkdir()
-            path.write_text(wire(sequence, 30))
+            path.write_text(wire(sequence, 60))
             record(path, sequence)
         item = {"assets": assets, "tag_name": TAG, "target_commitish": REVISION}
         with patch.object(release, "update_config", return_value=(DISTRIBUTION, "beta")), \
@@ -242,16 +244,16 @@ class ReleaseClientsTests(unittest.TestCase):
             config = {"update_key": self.root / "key"}
             fetch.side_effect = release.ReleaseError("HTTP 403")
             with self.assertRaisesRegex(release.ReleaseError, "403"):
-                release.renew_current(config, web, TAG)
+                release.renew_current(config, web, TAG, self.root)
             fetch.side_effect = None
             fetch.return_value = b"another announcement"
             with self.assertRaisesRegex(release.ReleaseError, "differs"):
-                release.renew_current(config, web, TAG)
+                release.renew_current(config, web, TAG, self.root)
             signer.assert_not_called()
             publish.assert_not_called()
             fetch.side_effect = release.AnnouncementMissing("HTTP 404")
-            release.renew_current(config, web, TAG)
-            release.renew_current(config, web, TAG)
+            release.renew_current(config, web, TAG, self.root)
+            release.renew_current(config, web, TAG, self.root)
             self.assertEqual(signer.call_count, 1)
             self.assertEqual(publish.call_args_list[0], publish.call_args_list[1])
             self.assertTrue(publish.call_args.kwargs["archive"])
@@ -263,7 +265,7 @@ class ReleaseClientsTests(unittest.TestCase):
                     self.assertEqual(receipt.read_bytes(), public.read_bytes())
                     self.assertTrue(kwargs["archive"])
                 with patch.object(release, "publish_web", side_effect=check_repair) as repair:
-                    release.renew_current(config, web, TAG)
+                    release.renew_current(config, web, TAG, self.root)
                     repair.assert_called_once()
             self.assertEqual(signer.call_count, 1)
             public.write_bytes(expired)
@@ -271,10 +273,10 @@ class ReleaseClientsTests(unittest.TestCase):
             entries[-1]["signed_manifest"] = expected.decode("ascii")
             ledger.write_text(json.dumps({"schema": 1, "channels": {"beta": entries}}))
             pending.unlink()
-            release.renew_current(config, web, TAG)
+            release.renew_current(config, web, TAG, self.root)
             self.assertEqual(pending.read_bytes(), expected)
             pending.write_bytes(expected[:20])
-            release.renew_current(config, web, TAG)
+            release.renew_current(config, web, TAG, self.root)
             self.assertEqual(pending.read_bytes(), expected)
             self.assertEqual(signer.call_count, 1)
             # Existing ledgers created before full receipts were recorded remain readable.
@@ -282,11 +284,96 @@ class ReleaseClientsTests(unittest.TestCase):
             ledger.write_text(json.dumps({"schema": 1, "channels": {"beta": entries}}))
             pending.unlink()
             with self.assertRaisesRegex(release.ReleaseError, "latest signed renewal"):
-                release.renew_current(config, web, TAG)
+                release.renew_current(config, web, TAG, self.root)
             self.assertEqual(signer.call_count, 1)
             public.write_text(public.read_text() + " ")
             with self.assertRaisesRegex(release.ReleaseError, "ledger"):
-                release.renew_current(config, web, TAG)
+                release.renew_current(config, web, TAG, self.root)
+
+    def published_offer(self, days):
+        """A published build 21 whose signed offer has [days] left, as renew finds it."""
+        packages = self.packages()
+        assets, offers = [], {}
+        for platform, (artifact, _) in packages.items():
+            for name, path in ((artifact.name, artifact), (f"BUILD-{platform}.json", artifact.parent / "BUILD.json")):
+                assets.append({"name": name, "digest": "sha256:" + release.sha256(path)})
+            offers[f"{platform}-arm64"] = {"build": 21, "sha256": release.sha256(artifact), "notes": "beta",
+                "size": artifact.stat().st_size, "url": f"https://github.com/{REPO}/releases/download/{TAG}/{artifact.name}"}
+        web = {"repo": self.root / "site", "site": "https://project.example"}
+        public = web["repo"] / "arveil/updates/clients-beta.json"
+        public.parent.mkdir(parents=True)
+
+        def wire(sequence, days):
+            payload = {"schema": 1, "channel": "beta", "sequence": sequence, "platforms": offers,
+                       "expires": (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()}
+            return json.dumps({"schema": 1, "payload": base64.b64encode(json.dumps(payload).encode()).decode()})
+        public.write_text(wire(9, days))
+        entries = [{"sequence": 9, "build": 21, "manifest_sha256": release.sha256(public)}]
+        ledger = self.root / "sequences.json"
+        ledger.write_text(json.dumps({"schema": 1, "channels": {"beta": entries}}))
+        item = {"assets": assets, "tag_name": TAG, "target_commitish": REVISION}
+
+        def sign(config, tag, repo, signed, notes, sequence, output):
+            # What client_updates.py needs beside each package.
+            for platform, suffix in release.PLATFORMS:
+                release.check_package(signed[platform][0].parent, platform, suffix, REVISION, 21, DISTRIBUTION)
+            self.assertEqual(notes.read_text(), "beta")
+            output.parent.mkdir(exist_ok=True)
+            output.write_text(wire(sequence, 60))
+            entries.append({"sequence": sequence, "build": 21, "manifest_sha256": release.sha256(output)})
+            ledger.write_text(json.dumps({"schema": 1, "channels": {"beta": entries}}))
+        mocks = contextlib.ExitStack()
+        for name, options in {"update_config": {"return_value": (DISTRIBUTION, "beta")},
+                              "repository": {"return_value": REPO}, "release": {"return_value": item},
+                              "fetch_live_manifest": {"return_value": public.read_bytes()}, "check_live": {}}.items():
+            mocks.enter_context(patch.object(release, name, **options))
+        signer = mocks.enter_context(patch.object(release, "sign_packages", side_effect=sign))
+        publish = mocks.enter_context(patch.object(release, "publish_web"))
+        self.addCleanup(mocks.close)
+        return {"update_key": self.root / "key"}, web, packages, signer, publish
+
+    def test_renewal_opens_with_a_month_left(self):
+        config, web, _, signer, publish = self.published_offer(40)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            release.renew_current(config, web, TAG, self.root)
+        self.assertIn("announcement is current", output.getvalue())
+        signer.assert_not_called()
+        publish.assert_not_called()
+
+    def test_renewal_needs_neither_dist_nor_the_notes_file(self):
+        config, web, packages, signer, publish = self.published_offer(20)
+        released = {}
+        for platform, (artifact, _) in packages.items():
+            released[artifact.name] = artifact.read_bytes()
+            released[f"BUILD-{platform}.json"] = (artifact.parent / "BUILD.json").read_bytes()
+        shutil.rmtree(self.root / "dist")
+
+        def download(command, **_):
+            self.assertEqual(command[:4], ["gh", "release", "download", TAG])
+            for index, word in enumerate(command):
+                if word == "--pattern":
+                    name = command[index + 1]
+                    (Path(command[command.index("--dir") + 1]) / name).write_bytes(released[name])
+            return ""
+        apk = packages["android"][0].name
+        with patch.object(release, "run", side_effect=download), contextlib.redirect_stdout(io.StringIO()):
+            for name, data in ((apk, b"android packagE"), (apk, b"android package plus"), ("BUILD-macos.json", b"{}")):
+                with self.subTest(name=name, data=data), patch.dict(released, {name: data}), \
+                        self.assertRaisesRegex(release.ReleaseError, "nothing was signed"):
+                    release.renew_current(config, web, TAG, self.root)
+            signer.assert_not_called()
+            release.renew_current(config, web, TAG, self.root)
+        signer.assert_called_once()
+        self.assertEqual(publish.call_args.args[1].name, "clients-beta-10.json")
+
+    def test_a_damaged_local_package_is_not_replaced_by_a_download(self):
+        config, web, packages, signer, _ = self.published_offer(-1)
+        packages["android"][0].write_bytes(b"tampered")
+        with patch.object(release, "run") as run, self.assertRaisesRegex(release.ReleaseError, "checksums"):
+            release.renew_current(config, web, TAG, self.root)
+        run.assert_not_called()
+        signer.assert_not_called()
 
     def clone_that_rejects_once(self, name, files):
         """A working clone whose origin refuses the first push, as a network failure would."""

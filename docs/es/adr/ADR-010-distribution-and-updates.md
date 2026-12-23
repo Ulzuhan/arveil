@@ -88,4 +88,7 @@ Que sea opcional significa que la mayoría de las instalaciones no buscará actu
 ## Preguntas abiertas
 
 - Si la firma puede pasar a la CI sin dejar la clave al alcance de sus logs y de acciones de terceros.
-- Cuánto dura un manifiesto (`expires`): lo bastante para no romper móviles que pasan semanas sin conexión, y lo bastante poco para notar una actualización retenida.
+
+## Respondidas después
+
+- **Cuánto dura un manifiesto (`expires`): 60 días, y se renueva desde 30 antes de que termine.** Con 30 días, una semana de ausencia en mal momento dejaba a todos los clientes sin actualizaciones. Con 60, el mantenedor puede faltar un mes. A cambio, quien controle la web puede ocultar una versión nueva hasta 60 días en lugar de 30; con 90 esa ventana crecería por muy poco beneficio.

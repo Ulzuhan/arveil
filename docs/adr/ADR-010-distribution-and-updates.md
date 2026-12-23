@@ -88,4 +88,7 @@ Opt-in means most installations will not check for updates on their own. The ins
 ## Open questions
 
 - Whether signing can move to CI without putting the key where CI logs and third-party actions can reach it.
-- How long a manifest stays valid (`expires`): long enough not to break phones that are offline for weeks, short enough to notice a withheld update.
+
+## Answered since
+
+- **How long a manifest stays valid (`expires`): 60 days, renewed from 30 days before it ends.** With 30 days, a week's absence at the wrong time left every client without updates. With 60, the maintainer can be away for a month. The cost is that whoever controls the website can hide a newer version for up to 60 days instead of 30; 90 would widen that window further for little gain.

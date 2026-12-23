@@ -226,7 +226,9 @@ de nuevo las comprobaciones de actualizaciones; la app debe seguir rechazando
 las firmas no válidas en lugar de saltarse la verificación para recuperar el
 acceso.
 
-La caducidad por defecto es de 30 días (máximo 90). Renueva el anuncio con una
+`client_updates.py sign` usa por defecto una caducidad de 30 días (máximo 90);
+`release_clients.py` firma por 60 y renueva desde 30 días antes de que caduque.
+Renueva el anuncio con una
 secuencia nueva antes de que caduque, aunque no haya un APK nuevo. La caducidad
 impide ofrecer actualizaciones a partir de un anuncio obsoleto; no desactiva la
 mensajería. Un alojamiento todavía puede ocultar un anuncio más reciente

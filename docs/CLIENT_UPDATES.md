@@ -200,7 +200,9 @@ Keep the actual rule ID, scope, approval and reversal history in private operato
 notes. Re-enabling BIC may block update checks again; the app must continue to
 reject invalid signatures rather than bypassing verification to recover access.
 
-The default expiry is 30 days (maximum 90). Refresh it with a new sequence
+`client_updates.py sign` defaults to an expiry of 30 days (maximum 90);
+`release_clients.py` signs for 60 and renews from 30 days before expiry.
+Refresh the announcement with a new sequence
 before it expires, even when there is no new APK. Expiry prevents offering
 updates from a stale announcement; it does not disable messaging. A host can
 still withhold a newer announcement while an older signed one is valid, and
