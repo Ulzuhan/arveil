@@ -137,7 +137,9 @@ Restoring an old snapshot is visible to clients rather than silent: a device rec
 
 ## Upgrading
 
-Stop, replace the binary, start. The schema migrates on open. Take a backup first, and keep the previous binary until the family has used the new one, because there is no downgrade path for the database.
+Take a backup with the binary that is running, stop, replace the binary, start. Only starting the relay migrates the schema; `backup`, `invite` and `make-owner` never do, and the last two refuse a database at another schema. Keep the previous binary until the family has used the new one, because there is no downgrade path for the database.
+
+Before a migration, the relay copies the database as it was to `realm.db.pre-v7` in the data directory (the number is the new schema) and logs the path. If it cannot make the copy, it does not migrate or start. The copy holds only the database, so it does not replace the backup. Delete it by hand once the new version has worked for a while: it keeps encrypted messages and metadata that the relay has since removed.
 
 Relay schema 6 renumbers the envelope queue per mailbox and rounds stored times ([ADR-015](adr/ADR-015-delivery-metadata-and-anonymous-sender.md) part 1). Clients keep their cursors and need no update. A relay older than schema 6 refuses the migrated database; going back means restoring the backup taken before the upgrade, and losing what arrived since.
 

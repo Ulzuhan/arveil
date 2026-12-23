@@ -49,6 +49,18 @@ func main() {
 	serve()
 }
 
+const commands = "backup, restore, invite, make-owner, healthcheck; without one, the relay serves"
+
+// noArguments refuses what flag parsing left over. A misspelt command must not
+// start a relay, nor a misplaced one work on another directory.
+func noArguments(fs *flag.FlagSet) bool {
+	if fs.NArg() == 0 {
+		return true
+	}
+	fmt.Fprintf(os.Stderr, "unexpected argument %q\ncommands, always first: %s\n", fs.Arg(0), commands)
+	return false
+}
+
 // advertisedFile holds the endpoint the running relay advertises first, so
 // `invite` can put it in a join link without being told again. It is not a
 // secret: the bootstrap line prints the same URL.
@@ -66,16 +78,16 @@ func inviteCommand(args []string) int {
 	url := fs.String("url", "", "endpoint the link names (default: the one the relay last advertised)")
 	linkBase := fs.String("link-base", links.DefaultBase, "page the join link opens")
 	qrMode := fs.String("qr", "auto", "print the link as a QR code: auto (on a terminal), always or never")
-	if err := fs.Parse(args); err != nil {
+	if fs.Parse(args) != nil || !noArguments(fs) {
 		return 2
 	}
 	if *qrMode != "auto" && *qrMode != "always" && *qrMode != "never" {
 		fmt.Fprintf(os.Stderr, "-qr must be auto, always or never\n")
 		return 2
 	}
-	st, err := store.Open(filepath.Join(*dataDir, "realm.db"))
+	st, err := store.OpenExisting(filepath.Join(*dataDir, backupDB))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "store: %v\n", err)
+		fmt.Fprintf(os.Stderr, "invite: %v\n", err)
 		return 1
 	}
 	defer st.Close()
@@ -135,7 +147,7 @@ func healthcheckCommand(args []string) int {
 	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
 	admin := fs.String("admin", "http://127.0.0.1:9090", "admin listener to ask")
 	timeout := fs.Duration("timeout", 3*time.Second, "how long to wait")
-	if err := fs.Parse(args); err != nil {
+	if fs.Parse(args) != nil || !noArguments(fs) {
 		return 2
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
@@ -180,6 +192,9 @@ func serve() {
 		watchIdle    = flag.Duration("watch-idle", server.DefaultWatchIdle, "how long a session subscribed to activity notices may stay silent before it is closed")
 	)
 	flag.Parse()
+	if !noArguments(flag.CommandLine) {
+		os.Exit(2)
+	}
 
 	if *showVersion {
 		fmt.Printf("arveil-relay %s (protocol %d)\n", version.Full(), version.Protocol)
@@ -192,7 +207,11 @@ func serve() {
 	if err != nil {
 		logger.Fatalf("identity: %v", err)
 	}
-	st, err := store.Open(filepath.Join(*dataDir, "realm.db"))
+	// Only here is the database created or migrated.
+	if err := copyBeforeMigration(*dataDir, logger); err != nil {
+		logger.Fatalf("could not copy the database before migrating it; nothing was changed: %v", err)
+	}
+	st, err := store.Open(filepath.Join(*dataDir, backupDB))
 	if err != nil {
 		logger.Fatalf("store: %v", err)
 	}

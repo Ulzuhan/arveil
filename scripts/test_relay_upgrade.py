@@ -67,12 +67,19 @@ def exercise(old, new, legacy, cli, scratch):
         run(legacy, "chat", "sync", "--data-dir", bob, bootstrap)
         run(legacy, "chat", "send", "--data-dir", alice, bootstrap, "before upgrade")
         run(old, "backup", "-data-dir", realm, "-out", backup)
+        # A newer binary may be installed first; its backup must not migrate
+        # the database under the relay that is still serving.
+        run(new, "backup", "-data-dir", realm, "-out", scratch / "by-new.tar.gz")
+        require(schema(realm) == 5, "the new relay's backup migrated a live realm")
     # Preserve the pre-upgrade receiving cursor and MLS state for the restore drill.
     rollback_bob = scratch / "rollback-bob"
     shutil.copytree(bob, rollback_bob)
 
     with running(new, realm, port, scratch) as upgraded:
         require(schema(realm) == 7 and upgraded == bootstrap, "migration changed realm or wrong schema")
+        with sqlite3.connect((realm / "realm.db.pre-v7").as_uri() + "?mode=ro", uri=True) as kept:
+            require(kept.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 5,
+                    "the database was not kept as it was before the migration")
         out = run(legacy, "chat", "sync", "--data-dir", bob, bootstrap)
         require(out.count("message: before upgrade") == 1, "legacy cursor lost the queued message")
         require("message: before upgrade" not in run(legacy, "chat", "sync", "--data-dir", bob, bootstrap),
