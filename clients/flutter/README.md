@@ -333,6 +333,15 @@ keeps them in memory and out of its output. This passed on an Android 15 ARM64
 emulator; it does not establish Doze or battery behavior on a physical phone.
 `./gradlew app:testDebugUnitTest` runs the JVM unit tests.
 
+`SingleWindowTest`, in the same test APK, checks that a link opened from another
+app reaches the window that is already open. It needs no relay. With both APKs
+installed:
+
+```sh
+adb shell am instrument -w -e class io.github.ulzuhan.arveil.SingleWindowTest \
+  io.github.ulzuhan.arveil.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 The existing helper verifies profile hint registration/rotation/removal against
 a disposable relay and reopens the encrypted profile:
 

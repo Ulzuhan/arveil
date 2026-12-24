@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Another app, with its own process and task, that opens a link. -->
+        <activity android:name="io.github.ulzuhan.arveil.LinkCaller" android:exported="true"/>
+    </application>
+</manifest>

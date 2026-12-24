@@ -62,10 +62,14 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/attachment_paths"/>
         </provider>
+        <!-- singleTask: a link opened from another app reaches the window
+             that is already open instead of starting a second one in that
+             app's task, which could not open the profile. The empty affinity
+             keeps other apps out of this task. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
