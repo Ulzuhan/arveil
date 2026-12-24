@@ -399,6 +399,13 @@ tenía.
 - Los textos base (`MLS_SCHEMA`, `CLIENT_SCHEMA`, `DELIVERY_SCHEMA`) quedan
   congelados. Un cambio de esquema es una migración nueva al final de la lista,
   con una prueba que parte de la versión anterior.
+- Los índices son la excepción. Los tres que usan el historial, los mensajes sin
+  leer y la cola de envío se crean al abrir, después de las migraciones, y no
+  suben la versión: una build anterior que acepta la versión 8 abre el mismo
+  perfil y los mantiene al día. Si alguno no se puede crear, por ejemplo con el
+  disco lleno, el perfil se abre sin él y la siguiente apertura lo intenta de
+  nuevo. Una prueba pide a SQLite el plan de esas consultas y falla si alguna
+  recorre una tabla entera.
 
 Evidencia: las pruebas `schema` de `arveil-core` cubren perfiles nuevos,
 adoptados, reparados, no soportados, más recientes (sin cifrar y con SQLCipher),

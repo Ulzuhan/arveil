@@ -442,3 +442,117 @@ fn version_eight_migrates_a_version_seven_profile_without_changing_contacts() {
     drop(conn);
     cleanup(&path);
 }
+
+fn index_names(conn: &Connection) -> Vec<String> {
+    conn.prepare(
+        "SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+    )
+    .unwrap()
+    .query_map([], |r| r.get(0))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// A profile as beta 7 leaves it: version 8 with rows and no index.
+fn version_eight_profile(path: &std::path::Path) {
+    let conn = Connection::open(path).unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    conn.execute_batch(
+        "INSERT INTO events (group_id, event_id, kind, body)
+             VALUES (x'01', x'a1', 'sent', x'00'), (x'02', x'b1', 'received', x'00');
+         INSERT INTO outbox (mailbox_id, delivery_id, event_id, hpke_enc, ciphertext)
+             VALUES (x'03', x'04', x'a1', x'00', x'00');",
+    )
+    .unwrap();
+    assert!(index_names(&conn).is_empty());
+}
+
+#[test]
+fn an_existing_profile_gains_the_indexes_and_keeps_its_version() {
+    let path = scratch("indexes");
+    version_eight_profile(&path);
+
+    let conn = SharedConn::open_file(&path).unwrap();
+    let conn = conn.lock();
+    assert_eq!(version_of(&conn), 8, "an index is not a new schema version");
+    assert_eq!(
+        index_names(&conn),
+        ["events_by_group", "outbox_by_event", "outbox_sealed"]
+    );
+    assert_eq!((count(&conn, "events"), count(&conn, "outbox")), (2, 1));
+    let schema = schema_text(&conn);
+    let changes: i64 = conn
+        .query_row("PRAGMA schema_version", [], |r| r.get(0))
+        .unwrap();
+    drop(conn);
+
+    let again = SharedConn::open_file(&path).unwrap();
+    let again = again.lock();
+    assert_eq!(schema_text(&again), schema);
+    let after: i64 = again
+        .query_row("PRAGMA schema_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after, changes, "the second open wrote no schema");
+    drop(again);
+    cleanup(&path);
+}
+
+/// Earlier builds run the migrations and nothing else. They must open a
+/// profile that has the indexes, write to it, and leave them correct.
+#[test]
+fn an_earlier_build_still_opens_and_writes_an_indexed_profile() {
+    let path = scratch("indexes-back");
+    version_eight_profile(&path);
+    drop(SharedConn::open_file(&path).unwrap());
+
+    {
+        let earlier = Connection::open(&path).unwrap();
+        migrate_with(&earlier, MIGRATIONS).unwrap();
+        earlier
+            .execute_batch(
+                "INSERT INTO events (group_id, event_id, kind, body) VALUES (x'01', x'a2', 'sent', x'00');
+                 UPDATE outbox SET state = 'accepted';",
+            )
+            .unwrap();
+    }
+
+    let conn = SharedConn::open_file(&path).unwrap();
+    let conn = conn.lock();
+    let sound: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sound, "ok");
+    let (events, sealed): (i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM events INDEXED BY events_by_group WHERE group_id = x'01'),
+                    (SELECT count(*) FROM outbox INDEXED BY outbox_sealed WHERE state = 'sealed')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((events, sealed), (2, 0));
+    drop(conn);
+    cleanup(&path);
+}
+
+#[test]
+fn an_index_that_cannot_be_created_does_not_close_the_profile() {
+    let path = scratch("indexes-busy");
+    version_eight_profile(&path);
+
+    // Another connection holds the write lock for as long as this open lasts.
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    migrate(&conn).unwrap();
+    assert!(index_names(&conn).is_empty());
+    assert_eq!(count(&conn, "events"), 2);
+    writer.execute_batch("ROLLBACK").unwrap();
+
+    migrate(&conn).unwrap();
+    assert_eq!(index_names(&conn).len(), INDEXES.len());
+    drop((conn, writer));
+    cleanup(&path);
+}
