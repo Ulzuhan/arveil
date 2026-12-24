@@ -20,3 +20,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(mls_build_async)'] }
 
 [workspace.lints.clippy]
 all = "warn"
+
+# The published apps and CLI. Optimising the whole program at once makes the
+# Android library 14 % smaller. Panics keep unwinding, which is the
+# default: a failed storage transaction rolls back on the way out, and the
+# application layer and the Android service turn a panic into an error
+# instead of closing the app.
+[profile.release]
+lto = "fat"
+codegen-units = 1

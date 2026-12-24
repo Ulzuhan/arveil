@@ -89,6 +89,10 @@ no Google service.
   to 60 s, and at once when the network changes. It pings every 90 seconds.
   Android shows a permanent, silent "Waiting for activity" notification while it
   runs; that channel can be silenced. It starts again after a reboot or an update.
+  If its state cannot be read while it runs, it keeps trying with those pauses,
+  and the settings page only says that notices could not be updated. If the
+  service itself fails, it tries again every minute and the settings page says so.
+  Neither closes the app.
 - **What a notice says.** Only "Activity pending. Open Arveil to check your
   messages." The service never opens the profile, decrypts or reads anything,
   and the relay's notice names nothing. Notices coalesce until a successful sync

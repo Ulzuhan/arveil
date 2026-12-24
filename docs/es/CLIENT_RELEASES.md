@@ -8,7 +8,7 @@ Esta página es para mantenedores. Empaquetar no publica una release en GitHub.
 Usa el [toolchain Flutter/Rust fijado](PLATFORMS.md), Python 3.10 o posterior y
 un checkout limpio y comiteado. macOS requiere un Mac con Apple silicon,
 Xcode con su licencia aceptada y CocoaPods. Android requiere Java, SDK/NDK y
-las herramientas `apksigner` y `aapt2`. Configura `ANDROID_HOME` y el `PATH`
+las herramientas `apksigner`, `aapt2` y `dexdump`. Configura `ANDROID_HOME` y el `PATH`
 de Flutter y Java según tu instalación, y `JAVA_HOME` si Flutter no encuentra
 ya un JDK (`flutter doctor -v`).
 
@@ -62,6 +62,12 @@ con el que compila Flutter (`flutter config --jdk-dir` o el JDK incluido en
 Android Studio). Si no arranca ningún entorno Java, se detiene antes de compilar
 y pide `JAVA_HOME`, por ejemplo el JDK de Android Studio (`/Applications/Android
 Studio.app/Contents/jbr/Contents/Home`).
+
+Las compilaciones para publicar reducen el código de Android. El asistente lee el
+resultado con `dexdump` y rechaza un paquete sin el método que la biblioteca de
+Rust usa para informar al servicio de avisos, porque esa app se abriría pero nunca
+avisaría. Antes de publicar, pasa también la
+[aceptación de avisos sobre la app reducida](https://github.com/Ulzuhan/arveil/blob/main/clients/flutter/README.md#native-notification-and-external-viewer-acceptance).
 
 Las compilaciones Android ejecutan Gradle sin daemon y compilan Kotlin dentro
 del proceso de Gradle, así que no hace falta limpiar daemons entre dos

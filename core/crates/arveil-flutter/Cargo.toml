@@ -10,9 +10,10 @@ license.workspace = true
 repository.workspace = true
 
 # The bindings are linked into the application, so the adapter ships as a
-# dynamic and a static library besides the usual rlib.
+# dynamic and a static library. Not as an rlib as well: nothing uses it, and
+# Cargo skips link-time optimisation for a crate that is also one.
 [lib]
-crate-type = ["cdylib", "staticlib", "rlib"]
+crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 arveil-app = { path = "../arveil-app" }

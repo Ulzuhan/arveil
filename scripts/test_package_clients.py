@@ -24,6 +24,23 @@ uses-permission: name='android.permission.INTERNET'
 application-label:'Arveil'
 native-code: 'arm64-v8a'
 """
+# `dexdump` on the interface Rust calls, as shrinking leaves it with and
+# without its keep rule.
+LISTENER = """Class #233            -
+  Class descriptor  : 'Lio/github/ulzuhan/arveil/WatchNative$Listener;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+"""
+ON_EVENT = """    #0              : (in Lio/github/ulzuhan/arveil/WatchNative$Listener;)
+      name          : 'onEvent'
+      type          : '(I)Z'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+"""
 INSTALLER = "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'\n"
 
 
@@ -221,6 +238,32 @@ class PublicationTests(unittest.TestCase):
             for reason, change in cases.items():
                 with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                     package.bundle_contents(bundle(**change))
+
+    def test_android_code_must_keep_the_method_rust_calls(self):
+        # Another class that implements the interface does not stand for it.
+        other = ON_EVENT.replace("WatchNative$Listener", "WatchService")
+        with tempfile.TemporaryDirectory() as directory:
+            for names in (("classes.dex",), ("classes.dex", "classes2.dex"), ("base/dex/classes.dex",)):
+                path = Path(directory) / "app.apk"
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("assets/classes.dex.txt", b"not code")
+                    for name in names:
+                        archive.writestr(name, name.encode())
+
+                def check(last):
+                    """Every file dumps as empty, except the last one."""
+                    def dump(command):
+                        self.assertEqual(command[0], "dexdump")
+                        return last if Path(command[1]).read_bytes() == names[-1].encode() else LISTENER
+                    with patch.object(package, "run", side_effect=dump):
+                        package.service_callback(path, "dexdump", directory)
+
+                with self.subTest(names=names):
+                    check(LISTENER + ON_EVENT)
+                    for reduced in (LISTENER, "", LISTENER + other,
+                                    LISTENER + ON_EVENT.replace("'onEvent'", "'a'")):
+                        with self.assertRaisesRegex(ValueError, "notices cannot work"):
+                            check(reduced)
 
     def test_play_bundles_refuse_the_update_feed_before_building(self):
         args = SimpleNamespace(platform="android-bundle", update_config=Path("distribution.json"), allow_dirty=False,

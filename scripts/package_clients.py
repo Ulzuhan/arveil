@@ -21,6 +21,9 @@ from client_updates import read_config
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "clients/flutter"
+# `dexdump` on WatchNative.Listener.onEvent(Int): Boolean.
+CALLBACK = re.compile(r"\(in Lio/github/ulzuhan/arveil/WatchNative\$Listener;\)\n"
+                      r"\s+name\s+: 'onEvent'\n\s+type\s+: '\(I\)Z'\n")
 PRIVATE_PATH = re.compile(rb"/(?:Users|home)/[A-Za-z0-9._-]+/")
 
 
@@ -252,6 +255,31 @@ def android_details(badging, build, updates):
     return {"minimum_sdk": int(minimum[1]), "application_id": identifier[1]}
 
 
+def service_callback(path, dexdump, scratch):
+    """Refuse an APK or bundle whose code lost the method that Rust calls by
+    name to report to the Android notice service. The build shrinks the code
+    and cannot see that call: without its keep rule in proguard-rules.pro the
+    app builds, installs and opens, and its notices never work."""
+    listing = Path(scratch) / "classes.dex"
+    with zipfile.ZipFile(path) as archive:
+        for name in archive.namelist():
+            if re.fullmatch(r"(base/dex/)?classes\d*\.dex", name):
+                listing.write_bytes(archive.read(name))
+                if CALLBACK.search(run([str(dexdump), str(listing)])):
+                    return
+    raise ValueError("WatchNative.Listener.onEvent is missing from the reduced code, so Android notices "
+                     "cannot work; check proguard-rules.pro. Package withheld.")
+
+
+def latest_build_tools(sdk):
+    """The newest Android build tools that carry apksigner."""
+    found = sorted((sdk / "build-tools").glob("*/apksigner"),
+                   key=lambda p: tuple(int(n) for n in re.findall(r"\d+", p.parent.name)))
+    if not found:
+        raise ValueError("Android build tools (apksigner) are required.")
+    return found[-1].parent
+
+
 def package(args):
     update_config = read_config(args.update_config) if args.update_config else None
     android = args.platform in ("android", "android-bundle")
@@ -363,6 +391,7 @@ def package(args):
             artifact = staged / f"{stem}-android-arm64.aab"
             shutil.copyfile(client / "build/app/outputs/bundle/release/app-release.aab", artifact)
             bundle_contents(artifact)
+            service_callback(artifact, latest_build_tools(sdk) / "dexdump", scratch)
             metadata.update(certificate_sha256=bundle_signature(artifact, java),
                             signing="upload key; Google Play signs what it installs")
         else:
@@ -371,15 +400,13 @@ def package(args):
             sdk = Path(env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT") or "")
             if not sdk.is_absolute():
                 raise ValueError("Set ANDROID_HOME to verify the APK with the Android build tools.")
-            build_tools = sorted((sdk / "build-tools").glob("*/apksigner"),
-                                 key=lambda p: tuple(int(n) for n in re.findall(r"\d+", p.parent.name)))
-            if not build_tools:
-                raise ValueError("Android build tools (apksigner) are required.")
-            details = run([str(build_tools[-1]), "verify", "--verbose", "--print-certs", str(artifact)], env=java)
+            build_tools = latest_build_tools(sdk)
+            details = run([str(build_tools / "apksigner"), "verify", "--verbose", "--print-certs", str(artifact)], env=java)
             fingerprint = re.search(r"certificate SHA-256 digest: ([0-9a-f]{64})", details)
             if not fingerprint or "CN=Android Debug" in details:
                 raise ValueError("Expected a valid release certificate, not debug signing.")
-            badging = run([str(build_tools[-1].with_name("aapt2")), "dump", "badging", str(artifact)], env=env)
+            service_callback(artifact, build_tools / "dexdump", scratch)
+            badging = run([str(build_tools / "aapt2"), "dump", "badging", str(artifact)], env=env)
             metadata.update(android_details(badging, number, bool(update_config)),
                             certificate_sha256=fingerprint[1], signing="private release key")
         # Retain an unverified copy privately so audit failures can be diagnosed

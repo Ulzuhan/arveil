@@ -13,7 +13,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import org.json.JSONObject
 import java.util.UUID
 import kotlin.concurrent.thread
 
@@ -22,14 +24,21 @@ import kotlin.concurrent.thread
  * notification is generic and the profile stays closed. */
 class WatchService : Service() {
     @Volatile private var running = false
+    /** A new network asked for a fresh connection, with no pause. */
+    @Volatile private var reconnect = false
+    /** The session that is ending had subscribed. Worker thread only. */
+    private var listened = false
+    private val pauseLock = Object()
     private var worker: Thread? = null
     private var network: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!WatchState.enabled(this)) { stopSelf(); return START_NOT_STICKY }
-        startInForeground()
+        // Android closes the whole app if a service it started for the
+        // foreground does not get there, so nothing that can fail or decide
+        // comes first. The worker checks whether notices are on.
+        try { startInForeground() } catch (_: Exception) { stopSelf(); return START_NOT_STICKY }
         if (worker == null) {
             running = true
             worker = thread(name = "arveil-watch") { loop() }
@@ -39,40 +48,83 @@ class WatchService : Service() {
     }
 
     private fun loop() {
-        try {
-            while (running) {
-                val credentials = WatchState.credentials(this) ?: break
+        var pause = FIRST_PAUSE
+        while (running) {
+            // Cleared before the reservation: a network that appears in
+            // between is not mistaken for a stop nobody asked for.
+            reconnect = false
+            listened = false
+            val ended = try {
                 val generation = WatchNative.reserve()
-                if (!running) break
-                when (WatchNative.run(generation, credentials, keepaliveSeconds) { onEvent(it) }) {
-                    WatchNative.REFUSED, WatchNative.INVALID -> {
-                        // The key is gone (rotated, revoked or removed). The
-                        // app registers a new one the next time it opens.
-                        WatchState.update(this) { it.put("error", "refused").put("listening", false) }
-                        PushChannel.changed()
-                        break
-                    }
+                // Empty once notices are off. An unreadable store throws: it
+                // is usually the Keystore failing for a moment.
+                val credentials = if (WatchState.enabled(this)) WatchState.credentials(this) else null
+                if (credentials == null || !running) break
+                WatchNative.run(generation, credentials, keepaliveSeconds) { onEvent(it) }
+            } catch (_: Exception) { WatchNative.STOPPED
+            } catch (_: Throwable) { WatchNative.PANICKED } // The library did not load.
+            if (!running) break
+            when (ended) {
+                WatchNative.REFUSED, WatchNative.INVALID -> {
+                    // The key is gone (rotated, revoked or removed). The
+                    // app registers a new one the next time it opens.
+                    record { it.put("error", "refused").put("listening", false) }
+                    break
+                }
+                WatchNative.PANICKED, WatchNative.CALLBACK_FAILED -> {
+                    record { it.put("error", "native").put("listening", false) }
+                    rest(LONGEST_PAUSE)
+                }
+                else -> {
+                    if (listened) pause = FIRST_PAUSE
+                    rest(pause)
+                    pause = minOf(pause * 2, LONGEST_PAUSE)
                 }
             }
-        } catch (_: Throwable) { /* Never log credentials; the app shows the state. */ }
+        }
         if (running) stopSelf()
     }
 
+    /** Wait before the next attempt, unless a new network or the end of the
+     * service comes first. */
+    private fun rest(millis: Long) = synchronized(pauseLock) {
+        val end = SystemClock.elapsedRealtime() + millis
+        while (running && !reconnect) {
+            val left = end - SystemClock.elapsedRealtime()
+            if (left <= 0) break
+            pauseLock.wait(left)
+        }
+    }
+
+    /** End the current session, or the pause before the next one. In this
+     * order, so that it cannot stop the session the worker wakes up to open. */
+    private fun interrupt() {
+        try { WatchNative.stop() } catch (_: Throwable) { /* The library did not load; nothing waits in it. */ }
+        synchronized(pauseLock) { pauseLock.notifyAll() }
+    }
+
+    /** Never throws and never logs: the store may be the thing that fails,
+     * and the app shows the state it holds. */
+    private fun record(change: (JSONObject) -> Unit) {
+        try { WatchState.update(this, change) } catch (_: Exception) { }
+        PushChannel.changed()
+    }
+
     private fun onEvent(event: Int): Boolean {
-        try {
-            when (event) {
-                WatchNative.LISTENING -> WatchState.update(this) { it.put("listening", true).put("error", "") }
-                WatchNative.DISCONNECTED -> WatchState.update(this) { it.put("listening", false) }
-                WatchNative.ACTIVITY -> {
-                    WatchState.update(this) {
-                        if (!it.optBoolean("pending")) it.put("presented", false)
-                        it.put("pending", true).put("hintRevision", UUID.randomUUID().toString())
-                    }
-                    PushNotice.deliverPending(this, PushChannel.foreground)
-                }
+        when (event) {
+            WatchNative.LISTENING -> {
+                listened = true
+                record { it.put("listening", true).put("error", "") }
             }
-            PushChannel.changed()
-        } catch (_: Exception) { /* A storage failure must not end the wait. */ }
+            WatchNative.DISCONNECTED -> record { it.put("listening", false) }
+            WatchNative.ACTIVITY -> {
+                record {
+                    if (!it.optBoolean("pending")) it.put("presented", false)
+                    it.put("pending", true).put("hintRevision", UUID.randomUUID().toString())
+                }
+                PushNotice.deliverPending(this, PushChannel.foreground)
+            }
+        }
         return running
     }
 
@@ -80,11 +132,14 @@ class WatchService : Service() {
      * rather than after the next failed keepalive. */
     private fun watchNetwork() {
         val manager = getSystemService(ConnectivityManager::class.java) ?: return
-        var first = true
+        // Registering reports the network in use, if there is one. Started
+        // without any, the first report is the network this waits for.
+        var first = manager.activeNetwork != null
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (first) { first = false; return }
-                WatchNative.stop()
+                reconnect = true
+                interrupt()
             }
         }
         try { manager.registerDefaultNetworkCallback(callback); network = callback } catch (_: Exception) { }
@@ -92,12 +147,11 @@ class WatchService : Service() {
 
     override fun onDestroy() {
         running = false
-        WatchNative.stop()
+        interrupt()
         network?.let { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) }
         network = null
         worker = null
-        WatchState.update(this) { it.put("listening", false) }
-        PushChannel.changed()
+        record { it.put("listening", false) }
         super.onDestroy()
     }
 
@@ -125,6 +179,8 @@ class WatchService : Service() {
         /** Below the idle limits of common tunnels and NATs; measured per
          * route during device acceptance (ADR-014, open questions). */
         const val keepaliveSeconds = 90
+        private const val FIRST_PAUSE = 1_000L
+        private const val LONGEST_PAUSE = 60_000L
 
         fun start(context: Context) {
             val intent = Intent(context, WatchService::class.java)

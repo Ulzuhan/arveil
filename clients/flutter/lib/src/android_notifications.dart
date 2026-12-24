@@ -49,6 +49,7 @@ class AndroidNotifications extends ChangeNotifier with WidgetsBindingObserver {
   String? get nativeError => switch (_state['error']) {
     'permission' => currentStrings.pushPermission,
     'refused' => currentStrings.pushRefused,
+    'native' => currentStrings.pushNative,
     _ => null,
   };
   void _changed() {
