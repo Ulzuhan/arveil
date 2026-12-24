@@ -46,7 +46,10 @@ promise becomes false:
 The profile key is 32 random bytes from the operating system's generator,
 made in Rust with the same call the rest of the client uses, and handed to
 the platform store. It is never derived from anything a person types and
-is not synchronized by Arveil. History export uses its own
+is not synchronized by Arveil. If the store fails to read the key, or returns
+something that is not a key, Arveil says that it cannot open the profile and
+changes nothing: it never deletes or replaces what the store holds, and the next
+attempt can succeed. History export uses its own
 key. On macOS, a manual backup/migration of the classic login Keychain is
 outside the application’s control; do not claim that this backend is device-bound.
 

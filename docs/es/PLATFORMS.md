@@ -46,7 +46,10 @@ promesa se vuelve falsa:
 La clave del perfil son 32 bytes aleatorios del generador del sistema,
 producidos en Rust con la misma llamada que usa el resto del cliente, y
 entregados al almacén de la plataforma. Nunca se deriva de nada que se
-teclee y Arveil no la sincroniza. La exportación de historial tiene
+teclee y Arveil no la sincroniza. Si el almacén no consigue leer la clave, o
+devuelve algo que no es una clave, Arveil avisa de que no puede abrir el perfil y
+no cambia nada: nunca borra ni sustituye lo que guarda el almacén, y el intento
+siguiente puede funcionar. La exportación de historial tiene
 su propia clave. En macOS, las copias o migraciones manuales del llavero clásico
 quedan fuera del control de la aplicación; no se promete vinculación al dispositivo.
 
