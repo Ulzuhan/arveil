@@ -1,0 +1,50 @@
+name: Dependency advisories
+
+# Compares the pinned Rust dependencies with the published security
+# advisories, and their licences and origins with core/deny.toml. A new
+# advisory says nothing about the change under review, so this is not a
+# required check: it runs every week, and on pull requests that change what
+# it reads.
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  pull_request:
+    paths:
+      - core/Cargo.lock
+      - core/deny.toml
+      - .github/workflows/advisories.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned cargo-deny with checksum verification
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          set -euo pipefail
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl --fail --silent --show-error --location \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz" \
+            --output "$RUNNER_TEMP/cargo-deny.tar.gz"
+          printf '%s  %s\n' "$CARGO_DENY_SHA256" "$RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/cargo-deny-bin"
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$RUNNER_TEMP/cargo-deny-bin" --strip-components=1 "${name}/cargo-deny"
+          echo "$RUNNER_TEMP/cargo-deny-bin" >> "$GITHUB_PATH"
+      - name: Check advisories, licences and sources
+        working-directory: core
+        run: cargo deny --locked check

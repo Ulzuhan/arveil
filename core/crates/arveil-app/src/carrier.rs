@@ -9,6 +9,7 @@ use arveil_core::channel::codec::{Frame, Payload, WATCH_FRAME_BYTES};
 use arveil_core::channel::{Channel, Initiator, StaticKeypair, prologue};
 use ed25519_dalek::VerifyingKey;
 use futures_util::{SinkExt, StreamExt};
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Parsed `arveil-bootstrap:v0:<realm_id>:<signing_pub>:<noise_pub>:<url>`.
@@ -427,7 +428,7 @@ fn tls_connector(
         rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(path) = tls_ca {
         let pem = std::fs::read(path).map_err(filesystem("profile TLS certificate authority"))?;
-        for cert in rustls_pemfile::certs(&mut pem.as_slice()) {
+        for cert in CertificateDer::pem_slice_iter(&pem) {
             let cert = cert.map_err(domain("profile TLS certificate authority"))?;
             roots
                 .add(cert)

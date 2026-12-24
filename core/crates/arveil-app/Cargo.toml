@@ -20,7 +20,6 @@ qrcode = { version = "0.14", default-features = false }
 rqrr = { version = "0.11", default-features = false }
 rusqlite = { version = "0.40.2", features = ["bundled-sqlcipher-vendored-openssl"] }
 rustls = "0.23.43"
-rustls-pemfile = "2.2.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_bytes = "0.11.19"
 thiserror = "2.0.20"
