@@ -405,24 +405,18 @@ async fn upload(
     let mut group = engine.load_group(group_id).map_err(storage_error("mls"))?;
     guard_revoked(&conv, &group)?;
     let body = d.encode().map_err(protocol_error("attachment"))?;
-    let fan = fresh
-        .client
-        .unit_of_work(|| {
-            let msg = group
-                .encrypt_application_message(
-                    &encode_event("file", &body).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                    Default::default(),
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            fresh.delivery.update_event(id, "sent-file", &[])?;
-            fresh.delivery.attachment_state(id, "sent")?;
-            let encoded = msg.to_bytes().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            enqueue_for_all(&fresh, &conv.peers, Some(id), &encoded)
-        })
-        .map_err(storage_error("attachment send unit"))?;
+    let fan = fresh.client.unit_of_work(|| {
+        let msg = group
+            .encrypt_application_message(&encode_event("file", &body)?, Default::default())
+            .map_err(protocol_error("mls encrypt"))?;
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        fresh.delivery.update_event(id, "sent-file", &[])?;
+        fresh.delivery.attachment_state(id, "sent")?;
+        let encoded = msg.to_bytes().map_err(protocol_error("mls encode"))?;
+        enqueue_for_all(&fresh, &conv.peers, Some(id), &encoded)
+    })?;
     record_message(
         MessageReceipt {
             group_id: group_id.to_vec(),

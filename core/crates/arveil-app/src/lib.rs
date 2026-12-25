@@ -34,6 +34,8 @@ mod device_tests;
 mod devices;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod message_tests;
 pub use devices::{DeviceInventory, ManagedDevice, RevocationProgress};
 mod conversation_ui;
 pub use contacts::{ContactDevice, ContactSummary, SavedRecipient};
@@ -68,7 +70,7 @@ use arveil_core::attachments::{self, FileDescriptor};
 use arveil_core::channel::codec::Payload;
 use arveil_core::client::{Client, Conversation, OwnMailbox, Peer, StoredDevice, StoredRealm};
 use arveil_core::delivery::{Delivery, EventSender, PagedEvent};
-use arveil_core::envelope::{self, EnvelopeContext, KIND_MLS};
+use arveil_core::envelope::{self, EnvelopeContext, EnvelopeError, KIND_MLS};
 use arveil_core::mls::Engine;
 use arveil_core::storage::{SharedConn, StorageError};
 use futures_util::FutureExt;
@@ -4182,14 +4184,16 @@ fn enqueue_for(
     peer: &Peer,
     event_id: Option<&[u8]>,
     mls_bytes: &[u8],
-) -> Result<Option<QueuedDelivery>, rusqlite::Error> {
+) -> Result<Option<QueuedDelivery>, CliError> {
     let (Some(mailbox), Some(hpke)) = (&peer.mailbox, &peer.hpke) else {
         return Ok(None);
     };
-    let delivery_id = random_delivery_id().map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let delivery_id = random_delivery_id()?;
     let ctx = EnvelopeContext::new(&s.realm.realm_id, mailbox, &delivery_id);
-    let sealed = envelope::seal(hpke, &ctx, KIND_MLS, mls_bytes)
-        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let sealed = envelope::seal(hpke, &ctx, KIND_MLS, mls_bytes).map_err(|error| match error {
+        EnvelopeError::TooLarge(_) => CliError::Domain(error.to_string()),
+        _ => CliError::Protocol(error.to_string()),
+    })?;
     s.delivery.enqueue(
         mailbox,
         &delivery_id,
@@ -4247,9 +4251,9 @@ fn enqueue_for_all(
     peers: &[Peer],
     event_id: Option<&[u8]>,
     mls_bytes: &[u8],
-) -> Result<FanOut, rusqlite::Error> {
+) -> Result<FanOut, CliError> {
     let mut out = FanOut::default();
-    let order = shuffled_order(peers.len()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let order = shuffled_order(peers.len()).map_err(domain_error("random"))?;
     for p in order.into_iter().map(|i| &peers[i]) {
         // A device known to be revoked receives nothing more.
         if p.revoked {
@@ -4817,32 +4821,30 @@ async fn start_with_operation(
         })
         .transpose()?;
 
-    s.client
-        .unit_of_work(|| {
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    s.client.unit_of_work(|| {
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        s.client
+            .conversation_save(&conv)
+            .map_err(storage_error("conversation"))?;
+        let invitation_event = invitation.as_ref().map(|o| o.id.as_slice());
+        enqueue_for_all(&s, &conv.peers, invitation_event, &welcome)?;
+        enqueue_for_all(&s, &conv.peers, invitation_event, &roster)?;
+        if let Some(hello) = &hello {
+            enqueue_for_all(&s, &conv.peers, invitation_event, hello)?;
+        }
+        if let Some(op) = &mut invitation {
+            op.group_id = conv.group_id.clone();
+            op.state = "prepared".into();
+            // The mapping, MLS state, and immutable encrypted outbox are a
+            // single commit. A retry can only publish these same bytes.
             s.client
-                .conversation_save(&conv)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let invitation_event = invitation.as_ref().map(|o| o.id.as_slice());
-            enqueue_for_all(&s, &conv.peers, invitation_event, &welcome)?;
-            enqueue_for_all(&s, &conv.peers, invitation_event, &roster)?;
-            if let Some(hello) = &hello {
-                enqueue_for_all(&s, &conv.peers, invitation_event, hello)?;
-            }
-            if let Some(op) = &mut invitation {
-                op.group_id = conv.group_id.clone();
-                op.state = "prepared".into();
-                // The mapping, MLS state, and immutable encrypted outbox are a
-                // single commit. A retry can only publish these same bytes.
-                s.client
-                    .invitation_operation_save(op)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            }
-            Ok::<_, rusqlite::Error>(())
-        })
-        .map_err(storage_error("start unit"))?;
+                .invitation_operation_save(op)
+                .map_err(storage_error("invitation"))?;
+        }
+        Ok::<_, CliError>(())
+    })?;
     record_change(StateChange::ConversationCreated {
         group_id: conv.group_id.clone(),
         peers: conv.peers.len(),
@@ -4899,20 +4901,18 @@ async fn add(
         .map_err(protocol_error("commit"))?;
     let roster = roster_message(&s, &mut group, &all.peers)?;
 
-    s.client
-        .unit_of_work(|| {
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            s.client
-                .conversation_save(&all)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            enqueue_for_all(&s, &conv.peers, None, &commit_bytes)?;
-            enqueue_for(&s, &new_peer, None, &welcome)?;
-            enqueue_for_all(&s, &all.peers, None, &roster)?;
-            Ok::<_, rusqlite::Error>(())
-        })
-        .map_err(storage_error("add unit"))?;
+    s.client.unit_of_work(|| {
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        s.client
+            .conversation_save(&all)
+            .map_err(storage_error("conversation"))?;
+        enqueue_for_all(&s, &conv.peers, None, &commit_bytes)?;
+        enqueue_for(&s, &new_peer, None, &welcome)?;
+        enqueue_for_all(&s, &all.peers, None, &roster)?;
+        Ok::<_, CliError>(())
+    })?;
     record_change(StateChange::DeviceAdded {
         identity_id: newcomer.identity_id.clone(),
         device_id: newcomer.device_id.clone(),
@@ -4984,14 +4984,12 @@ async fn remove(
         .commit_message
         .to_bytes()
         .map_err(protocol_error("commit"))?;
-    s.client
-        .unit_of_work(|| {
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            enqueue_for_all(&s, &conv.peers, None, &bytes)
-        })
-        .map_err(storage_error("remove unit"))?;
+    s.client.unit_of_work(|| {
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        enqueue_for_all(&s, &conv.peers, None, &bytes)
+    })?;
     record_change(StateChange::DeviceRemoved {
         device_id: device_id.clone(),
         leaf: index,
@@ -5017,30 +5015,26 @@ fn queue_text(config: &ProfileConfig, text: &str, group: Option<&str>) -> Result
     let event_id = random_delivery_id()?;
 
     // Send unit: nothing leaves the device before this commits.
-    let fan = s
-        .client
-        .unit_of_work(|| {
-            let msg = group
-                .encrypt_application_message(
-                    &encode_event("text", text.as_bytes())
-                        .map_err(|_| rusqlite::Error::InvalidQuery)?,
-                    Default::default(),
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            s.delivery.record_event_by(
-                &conv.group_id,
-                &event_id,
-                "sent",
-                text.as_bytes(),
-                Some(&own_sender(&s)),
-            )?;
-            let bytes = msg.to_bytes().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
-        })
-        .map_err(storage_error("send unit"))?;
+    let fan = s.client.unit_of_work(|| {
+        let msg = group
+            .encrypt_application_message(
+                &encode_event("text", text.as_bytes())?,
+                Default::default(),
+            )
+            .map_err(protocol_error("mls encrypt"))?;
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        s.delivery.record_event_by(
+            &conv.group_id,
+            &event_id,
+            "sent",
+            text.as_bytes(),
+            Some(&own_sender(&s)),
+        )?;
+        let bytes = msg.to_bytes().map_err(protocol_error("mls encode"))?;
+        enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
+    })?;
     record_message(
         MessageReceipt {
             group_id: conv.group_id.clone(),
@@ -5782,28 +5776,22 @@ async fn send_file(
         .map_err(storage_error("mls load"))?;
     guard_revoked(&conv, &group)?;
     let event_id = random_delivery_id()?;
-    let fan = s
-        .client
-        .unit_of_work(|| {
-            let msg = group
-                .encrypt_application_message(
-                    &encode_event("file", &body).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                    Default::default(),
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            s.delivery.record_event(
-                &conv.group_id,
-                &event_id,
-                "sent-file",
-                format!("{name} ({} bytes)", plaintext.len()).as_bytes(),
-            )?;
-            let bytes = msg.to_bytes().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
-        })
-        .map_err(storage_error("send unit"))?;
+    let fan = s.client.unit_of_work(|| {
+        let msg = group
+            .encrypt_application_message(&encode_event("file", &body)?, Default::default())
+            .map_err(protocol_error("mls encrypt"))?;
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        s.delivery.record_event(
+            &conv.group_id,
+            &event_id,
+            "sent-file",
+            format!("{name} ({} bytes)", plaintext.len()).as_bytes(),
+        )?;
+        let bytes = msg.to_bytes().map_err(protocol_error("mls encode"))?;
+        enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
+    })?;
     record_message(
         MessageReceipt {
             group_id: conv.group_id.clone(),
