@@ -3,6 +3,7 @@
 //! reports back. It opens no profile, starts no Flutter engine and touches
 //! no message.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
@@ -15,6 +16,8 @@ use jni::sys::{jint, jlong};
 const STOPPED: jint = 0;
 const REFUSED: jint = 1;
 const INVALID: jint = 2;
+const PANICKED: jint = 3;
+const CALLBACK_FAILED: jint = 4;
 
 /// Events passed to `Listener.onEvent`.
 const LISTENING: jint = 0;
@@ -48,7 +51,8 @@ pub extern "system" fn Java_io_github_ulzuhan_arveil_WatchNative_stop<'local>(
 ///
 /// Blocks the calling thread until stopped, refused or told to stop by the
 /// listener, reconnecting meanwhile. `listener.onEvent(Int): Boolean` is
-/// called on this thread.
+/// called on this thread. A panic ends the wait and not the process, which
+/// the open app shares.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_ulzuhan_arveil_WatchNative_run<'local>(
     mut env: JNIEnv<'local>,
@@ -58,7 +62,26 @@ pub extern "system" fn Java_io_github_ulzuhan_arveil_WatchNative_run<'local>(
     keepalive_seconds: jint,
     listener: JObject<'local>,
 ) -> jint {
-    let Ok(bytes) = env.convert_byte_array(&credentials) else {
+    catch_unwind(AssertUnwindSafe(|| {
+        wait(
+            &mut env,
+            generation,
+            &credentials,
+            keepalive_seconds,
+            &listener,
+        )
+    }))
+    .unwrap_or(PANICKED)
+}
+
+fn wait(
+    env: &mut JNIEnv<'_>,
+    generation: jlong,
+    credentials: &JByteArray<'_>,
+    keepalive_seconds: jint,
+    listener: &JObject<'_>,
+) -> jint {
+    let Ok(bytes) = env.convert_byte_array(credentials) else {
         return INVALID;
     };
     let Ok(credentials) = WatchCredentials::from_bytes(&bytes) else {
@@ -66,23 +89,26 @@ pub extern "system" fn Java_io_github_ulzuhan_arveil_WatchNative_run<'local>(
     };
     let keepalive = Duration::from_secs(keepalive_seconds.clamp(15, 900) as u64);
     let stop = || GENERATION.load(Ordering::Acquire) != generation;
+    let mut callback_failed = false;
     let ended = watch::serve(&credentials, keepalive, &stop, |event| {
         let code = match event {
             WatchEvent::Listening => LISTENING,
             WatchEvent::Activity => ACTIVITY,
             WatchEvent::Disconnected => DISCONNECTED,
         };
-        match env.call_method(&listener, "onEvent", "(I)Z", &[JValue::Int(code)]) {
-            Ok(value) => value.z().unwrap_or(false),
-            Err(_) => {
-                // A Kotlin exception must not unwind through Rust; it ends
-                // the wait instead.
-                let _ = env.exception_clear();
-                false
-            }
-        }
+        let answer = env
+            .call_method(listener, "onEvent", "(I)Z", &[JValue::Int(code)])
+            .and_then(|value| value.z());
+        answer.unwrap_or_else(|_| {
+            // A Kotlin exception must not unwind through Rust; it ends the
+            // wait, and says so: nobody asked for this stop.
+            let _ = env.exception_clear();
+            callback_failed = true;
+            false
+        })
     });
     match ended {
+        Ended::Stopped if callback_failed => CALLBACK_FAILED,
         Ended::Stopped => STOPPED,
         Ended::Refused => REFUSED,
     }

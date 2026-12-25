@@ -2282,6 +2282,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Your server no longer accepts this phone\'s notice key. Arveil renews it the next time it opens; if this stays, turn notices off and on.';
 
   @override
+  String get pushNative =>
+      'The notice service failed on this device. Arveil will try again; until then, open the app to receive messages.';
+
+  @override
   String get pushUnavailable =>
       'Notices could not be updated. Check your connection to the server and Android permissions.';
 

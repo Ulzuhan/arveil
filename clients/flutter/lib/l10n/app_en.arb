@@ -634,6 +634,7 @@
   "pushConnecting": "Connecting to your server…",
   "pushPermission": "Allow Arveil notifications in Android settings, then turn notices on again.",
   "pushRefused": "Your server no longer accepts this phone's notice key. Arveil renews it the next time it opens; if this stays, turn notices off and on.",
+  "pushNative": "The notice service failed on this device. Arveil will try again; until then, open the app to receive messages.",
   "pushUnavailable": "Notices could not be updated. Check your connection to the server and Android permissions.",
   "pushRemovalPending": "Notices are off on this phone. The server could not be told yet; nothing is listening for it.",
   "pushBattery": "Android may pause Arveil to save battery, which delays or stops notices.",

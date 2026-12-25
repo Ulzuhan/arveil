@@ -13,6 +13,12 @@
 //! Migrations never change once released. A new table, column or data fix
 //! is a new entry at the end of [`MIGRATIONS`], never an edit of the schema
 //! text an earlier migration applied.
+//!
+//! [`INDEXES`] are the one exception. An index changes no row and no query
+//! result, every earlier build keeps it up to date without knowing it, and
+//! raising the version for it would only stop those builds from opening the
+//! profile. They are created after the migrations, on every open that finds
+//! one missing.
 
 use std::collections::BTreeMap;
 
@@ -64,9 +70,32 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// Bring `conn` up to [`PROFILE_SCHEMA_VERSION`].
+/// What the history, the unread counts and the send queue look up on every
+/// refresh. Without them each one reads its whole table.
+const INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS outbox_by_event ON outbox(event_id)",
+    "CREATE INDEX IF NOT EXISTS outbox_sealed ON outbox(id) WHERE state = 'sealed'",
+    "CREATE INDEX IF NOT EXISTS events_by_group ON events(group_id, id)",
+];
+
+/// Bring `conn` up to [`PROFILE_SCHEMA_VERSION`], then add what makes it
+/// fast.
 pub(crate) fn migrate(conn: &Connection) -> Result<(), StorageError> {
-    migrate_with(conn, MIGRATIONS)
+    migrate_with(conn, MIGRATIONS)?;
+    create_indexes(conn);
+    Ok(())
+}
+
+/// Create the indexes this profile lacks; nothing is written once they all
+/// exist. A failure, such as a full disk or another connection writing,
+/// leaves a slower profile and not a closed one: this open goes on without
+/// waiting for the rest, and the next one tries again.
+fn create_indexes(conn: &Connection) {
+    for sql in INDEXES {
+        if conn.execute_batch(sql).is_err() {
+            return;
+        }
+    }
 }
 
 /// The version `conn` records. Reading it writes nothing.

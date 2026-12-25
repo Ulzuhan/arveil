@@ -1,3 +1,4 @@
+import 'package:arveil/l10n/l10n.dart';
 import 'package:arveil/src/android_notifications.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -128,6 +129,15 @@ void main() {
       expect(controller.enabled, isTrue);
     },
   );
+
+  test('a failing service says so and that it tries again', () async {
+    await controller.configure(enable: true);
+    expect(controller.nativeError, isNull);
+    state['error'] = 'native';
+    await controller.reconcile();
+    expect(controller.nativeError, currentStrings.pushNative);
+    expect(profile.registered, 1, reason: 'the key is not the problem');
+  });
 
   test('a refused key is renewed once per foreground', () async {
     await controller.configure(enable: true);

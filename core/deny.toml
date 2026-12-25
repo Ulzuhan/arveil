@@ -1,0 +1,42 @@
+# What `cargo deny check` accepts in core/Cargo.lock. The "Dependency
+# advisories" workflow runs it every week and on pull requests that change
+# the lockfile. See "Dependencies" in CONTRIBUTING.md.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+# Each exception says why it does not reach Arveil and what ends it. The date
+# is when that was last checked; check again once it is six months old.
+ignore = [
+    { id = "RUSTSEC-2026-0387", reason = "2026-12-24: crypto-bigint 0.5 is only compiled through the NIST curve crates; MLS, envelopes, kits and archives use X25519 and Ed25519. Ends when age is updated to 0.13, mls-rs-crypto-rustcrypto to 0.23 and hpke-rs-rust-crypto to 0.8, or newer." },
+    { id = "RUSTSEC-2026-0620", reason = "2026-12-24: only the AVX-512 backend is wrong, and curve25519-dalek 4.1.3 builds it on nightly alone; the toolchain is pinned to a stable release. Ends when no crate needs curve25519-dalek 4." },
+    { id = "RUSTSEC-2026-0459", reason = "2026-12-24: needs a database and a WAL file crafted by someone else, and a profile is only ever written by Arveil in its private folder. Ends when rusqlite is updated to 0.42 or newer, which bundles SQLCipher on SQLite 3.54.1; 0.41 still bundles an affected one." },
+    { id = "RUSTSEC-2026-0374", reason = "2026-12-24: basic-toml is unmaintained, not vulnerable; it reads age's own translations while compiling. Ends when age drops it." },
+    { id = "RUSTSEC-2026-0173", reason = "2026-12-24: proc-macro-error2 is unmaintained, not vulnerable; it is a build-time macro of the libcrux verification tooling. Ends when hpke-rs is updated to 0.8 or newer." },
+]
+
+[licenses]
+# Permissive licences, plus MPL-2.0 for unmodified hpke-rs.
+allow = [
+    "Apache-2.0",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+# Several cryptographic crates are in the middle of a generation change, so
+# two versions of the same crate are expected.
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

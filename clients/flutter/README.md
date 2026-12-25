@@ -288,24 +288,59 @@ and the Android tool settings above apply to both scenarios.
 Android activity notices ([ADR-014](../../docs/adr/ADR-014-relay-activity-notices.md))
 run in `WatchService`, which waits on the relay through the Rust core over JNI.
 `scripts/test_android_watch.py` checks them on a connected emulator against a
-disposable loopback relay with synthetic identities: subscription, the persistent
-notification, the generic notice when another identity writes, and the service
-stopping once the watch key is removed. Build the binaries and both APKs first,
-with the JDK Flutter uses, then run it from the repository root:
+disposable loopback relay with synthetic identities: starting with notices off,
+with an unreadable state and before there is a network; one single subscription,
+the persistent notification, the generic notice when another identity writes, and
+the service stopping once the watch key is removed.
+
+A release shrinks the code, which can remove what a debug build keeps, so run it
+on the reduced app before publishing. Sign that app with a disposable key, never
+with the release key, and do not distribute it. Build the binaries and both APKs
+with the JDK Flutter uses, then run the script, all from the repository root:
 
 ```sh
-(cd relay && go build -o bin/arveil-relay ./cmd/arveil-relay)
-(cd core && cargo build -p arveil-cli)
+make build
+python3 scripts/package_clients.py init-android-key --directory .local/disposable-key
+# Export ARVEIL_ANDROID_KEYSTORE, ARVEIL_ANDROID_STORE_PASSWORD,
+# ARVEIL_ANDROID_KEY_ALIAS and ARVEIL_ANDROID_KEY_PASSWORD from the
+# android-signing.json it creates; the keystore needs its absolute path.
+(cd clients/flutter && flutter build apk --config-only --target-platform android-arm64)
+(cd clients/flutter/android && ./gradlew app:assembleRelease \
+  app:assembleReleaseAndroidTest -ParveilAcceptance=true -Ptarget-platform=android-arm64)
+python3 scripts/test_android_watch.py \
+  --apk clients/flutter/build/app/outputs/apk/release/app-release.apk \
+  --test-apk clients/flutter/build/app/outputs/apk/androidTest/release/app-release-androidTest.apk
+```
+
+For a quick check while changing the service, the debug app is enough. The script
+uses it when no APK is given:
+
+```sh
 (cd clients/flutter && flutter build apk --debug --target-platform android-arm64)
 (cd clients/flutter/android && ./gradlew app:assembleDebugAndroidTest -Ptarget-platform=android-arm64)
 python3 scripts/test_android_watch.py
 ```
 
+The two apps have different signatures, so Android does not install one over the
+other. To change from one to the other on a disposable emulator, first run
+`adb uninstall io.github.ulzuhan.arveil.test` and
+`adb uninstall io.github.ulzuhan.arveil`. That erases the app's data: never do it
+on a phone with a profile you want to keep.
+
 `--reverse` uses `adb reverse` for a phone on USB instead of the emulator's
 10.0.2.2. The credentials handed to the device contain a private key: the script
 keeps them in memory and out of its output. This passed on an Android 15 ARM64
-emulator; it does not establish Doze, battery or network-change behavior on a
-physical phone. `./gradlew app:testDebugUnitTest` runs the JVM unit tests.
+emulator; it does not establish Doze or battery behavior on a physical phone.
+`./gradlew app:testDebugUnitTest` runs the JVM unit tests.
+
+`SingleWindowTest`, in the same test APK, checks that a link opened from another
+app reaches the window that is already open. It needs no relay. With both APKs
+installed:
+
+```sh
+adb shell am instrument -w -e class io.github.ulzuhan.arveil.SingleWindowTest \
+  io.github.ulzuhan.arveil.test/androidx.test.runner.AndroidJUnitRunner
+```
 
 The existing helper verifies profile hint registration/rotation/removal against
 a disposable relay and reopens the encrypted profile:

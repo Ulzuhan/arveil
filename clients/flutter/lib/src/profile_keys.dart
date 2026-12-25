@@ -67,7 +67,22 @@ class ProfileKeys {
             // what keeps it out of a copied file, and it is not carried
             // into a backup: uninstalling takes the key with it, which is
             // the behaviour this design wants.
-            aOptions: AndroidOptions(migrateWithBackup: false),
+            //
+            // The plugin's defaults answer a failed Keystore operation by
+            // deleting everything it stored, and this is the only copy of
+            // the key. A failure must stay a failure, so that the next
+            // attempt can still open the profile. The algorithms are the
+            // ones every installed profile already uses, written out so
+            // that a new plugin default cannot start a migration, which
+            // drops the old wrapping key before it rewrites the entry.
+            aOptions: AndroidOptions(
+              resetOnError: false,
+              migrateOnAlgorithmChange: false,
+              migrateWithBackup: false,
+              keyCipherAlgorithm:
+                  KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding,
+              storageCipherAlgorithm: StorageCipherAlgorithm.AES_GCM_NoPadding,
+            ),
           );
 
   final FlutterSecureStorage _storage;
@@ -76,6 +91,9 @@ class ProfileKeys {
   final String _keyName;
 
   static const _defaultKeyName = 'profile-key-v1';
+
+  /// What `generateProfileKey` returns and SQLCipher takes: 32 bytes in hex.
+  static final _keyShape = RegExp(r'^[0-9a-fA-F]{64}$');
 
   // Every caller in the UI isolate shares this queue, including callers
   // that construct separate ProfileKeys objects. Protect read/generate/write
@@ -112,6 +130,11 @@ class ProfileKeys {
       return const ProfileKey(KeyState.unavailable, null);
     }
     if (stored != null) {
+      // Damaged or cut short. It opens nothing, but it is not "no key":
+      // writing a new one over it would settle the loss.
+      if (!_keyShape.hasMatch(stored)) {
+        return const ProfileKey(KeyState.unavailable, null);
+      }
       return ProfileKey(KeyState.present, stored);
     }
     if (profileExists) {

@@ -35,6 +35,12 @@ val targetAbis = (findProperty("target-platform") as String?)
     ?.takeUnless { findProperty("split-per-abi")?.toString().toBoolean() }
     ?.split(",")?.map { flutterAbis.getValue(it) }
 
+// scripts/test_android_watch.py runs the device tests on the code a release
+// ships, after R8, since shrinking can remove what a debug build keeps:
+//   ./gradlew app:assembleRelease app:assembleReleaseAndroidTest -ParveilAcceptance=true
+// Never distribute that APK.
+val acceptance = findProperty("arveilAcceptance")?.toString().toBoolean()
+
 android {
     namespace = "io.github.ulzuhan.arveil"
     // flutter_secure_storage, which keeps the profile key in the Keystore,
@@ -75,9 +81,15 @@ android {
         }
     }
 
+    if (acceptance) testBuildType = "release"
+
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("distribution")
+            if (acceptance) {
+                proguardFile("proguard-acceptance.pro")
+                testProguardFile("proguard-acceptance.pro")
+            }
         }
     }
 }

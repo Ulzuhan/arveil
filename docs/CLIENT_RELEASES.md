@@ -13,7 +13,7 @@ configuration never enters the client package.
 Use the pinned [Flutter/Rust toolchain](PLATFORMS.md), Python 3.10 or newer,
 and a clean committed checkout. macOS packages require an Apple silicon Mac,
 Xcode with its license accepted and CocoaPods. Android packages require Java,
-the Android SDK/NDK and build tools (`apksigner` and `aapt2`); set `ANDROID_HOME`
+the Android SDK/NDK and build tools (`apksigner`, `aapt2` and `dexdump`); set `ANDROID_HOME`
 for your installation, and `JAVA_HOME` if Flutter does not already find a JDK
 (`flutter doctor -v`). Put Flutter and Java tools on `PATH`.
 
@@ -67,6 +67,12 @@ Flutter builds with (`flutter config --jdk-dir`, or Android Studio's bundled
 JDK). If no Java runtime starts, it stops before building and asks for
 `JAVA_HOME`, for example Android Studio's JDK (`/Applications/Android
 Studio.app/Contents/jbr/Contents/Home`).
+
+Release builds shrink the Android code. The helper reads the result with
+`dexdump` and refuses a package without the method that the Rust library calls
+to report to the notice service, since that app would open but never notify.
+Before publishing, also run the
+[notice acceptance on the reduced app](https://github.com/Ulzuhan/arveil/blob/main/clients/flutter/README.md#native-notification-and-external-viewer-acceptance).
 
 Android builds run Gradle without a daemon and compile Kotlin inside the Gradle
 process, so consecutive packaging builds need no daemon cleanup. Each build

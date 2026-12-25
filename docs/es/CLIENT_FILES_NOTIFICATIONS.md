@@ -93,7 +93,11 @@ servidor que escribir, ni servicios de Google.
   pausa de 1 s que se duplica hasta 60 s, y al momento cuando cambia la red. Envía
   un ping cada 90 segundos. Android muestra una notificación permanente y silenciosa
   «Espera de avisos» mientras funciona; ese canal se puede silenciar. Vuelve a
-  arrancar tras reiniciar o actualizar.
+  arrancar tras reiniciar o actualizar. Si no puede leer su estado mientras
+  funciona, sigue intentándolo con esas pausas y la página de ajustes solo indica
+  que no se pudieron actualizar los avisos. Si falla el propio servicio, lo intenta
+  de nuevo cada minuto y la página de ajustes lo indica. En ningún caso se cierra
+  la app.
 - **Qué dice un aviso.** Solo «Hay actividad pendiente. Abre Arveil para consultar
   tus mensajes.». El servicio nunca abre el perfil, no descifra ni lee nada, y el
   aviso del relay no nombra nada. Los avisos se agrupan hasta una sincronización

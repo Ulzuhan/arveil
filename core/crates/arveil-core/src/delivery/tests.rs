@@ -407,3 +407,45 @@ fn notices_are_never_unread() {
     assert_ne!(id(2, &group), id(3, &group));
     assert_ne!(id(2, &group), id(2, &[2u8; 32]));
 }
+
+/// The queries behind the chat list, an open conversation and the send
+/// queue must not read a whole table: their cost would grow with every
+/// message this profile ever sent or received.
+#[test]
+fn refreshing_a_conversation_never_reads_a_whole_table() {
+    let conn = SharedConn::open_in_memory().unwrap();
+    let conn = conn.lock();
+    for (name, sql) in [
+        ("notification_counts", NOTIFICATION_COUNTS.to_string()),
+        ("states_for_event", STATES_FOR_EVENT.to_string()),
+        ("pending", PENDING.to_string()),
+        ("events_count", EVENTS_COUNT.to_string()),
+        ("events_page", EVENTS_PAGE.to_string()),
+        ("mark_read", MARK_READ.to_string()),
+        ("unread_count", unread_count_sql()),
+    ] {
+        let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        // The plan does not depend on the values.
+        for index in 1..=plan.parameter_count() {
+            plan.raw_bind_parameter(index, 1).unwrap();
+        }
+        let mut rows = plan.raw_query();
+        let mut steps = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            steps.push(row.get::<_, String>("detail").unwrap());
+        }
+        let on_tables: Vec<_> = steps
+            .iter()
+            .filter(|s| s.contains(" outbox") || s.contains(" events"))
+            .collect();
+        assert!(!on_tables.is_empty(), "{name}: {steps:?}");
+        for step in on_tables {
+            assert!(
+                ["outbox_by_event", "outbox_sealed", "events_by_group"]
+                    .iter()
+                    .any(|index| step.contains(&format!("INDEX {index}"))),
+                "{name} reads a whole table: {step}"
+            );
+        }
+    }
+}

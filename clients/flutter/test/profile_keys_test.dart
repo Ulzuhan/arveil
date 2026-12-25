@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:arveil/src/profile_keys.dart';
 import 'package:arveil/src/rust/frb_generated.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -135,5 +136,58 @@ void main() {
     expect(result.value, isNull);
     expect(api.generated, before);
     expect(store.writes, 0);
+  });
+
+  test('a damaged key is unavailable and is never replaced', () async {
+    final before = api.generated;
+    for (final damaged in ['', 'a' * 63, 'a' * 65, '${'a' * 63}g']) {
+      for (final exists in [true, false]) {
+        final store = _Store()..value = damaged;
+        final result = await ProfileKeys(
+          storage: store,
+        ).forProfile(profileExists: exists);
+        expect(result.state, KeyState.unavailable, reason: '"$damaged"');
+        expect(result.value, isNull);
+        expect(store.value, damaged);
+        expect(store.writes, 0);
+      }
+    }
+    expect(api.generated, before);
+  });
+
+  test('Android keeps the stored key when its Keystore fails', () async {
+    const channel = MethodChannel(
+      'plugins.it_nomads.com/flutter_secure_storage',
+    );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      throw PlatformException(code: 'Exception encountered');
+    });
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      for (final exists in [true, false]) {
+        final result = await ProfileKeys().forProfile(profileExists: exists);
+        expect(result.state, KeyState.unavailable);
+      }
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+    expect(calls.map((call) => call.method), ['read', 'read']);
+    for (final call in calls) {
+      final options = (call.arguments as Map)['options'] as Map;
+      expect(options['resetOnError'], 'false');
+      expect(options['migrateOnAlgorithmChange'], 'false');
+      expect(options['migrateWithBackup'], 'false');
+      expect(
+        options['keyCipherAlgorithm'],
+        'RSA_ECB_OAEPwithSHA_256andMGF1Padding',
+      );
+      expect(options['storageCipherAlgorithm'], 'AES_GCM_NoPadding');
+      expect(options['storageNamespace'], '');
+    }
   });
 }

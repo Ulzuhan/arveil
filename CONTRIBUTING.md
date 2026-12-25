@@ -29,6 +29,22 @@ In workflows, pin every action to a full commit SHA with its version as a
 comment (`uses: owner/action@<sha> # v1.2.3`); Dependabot keeps the pins
 current.
 
+## Dependencies
+
+`core/deny.toml` lists the licences and sources the Rust lockfile may use, and
+the published advisories that do not reach Arveil, each with its reason, the
+date it was checked and what ends it. The *Dependency advisories* workflow
+compares the lockfile with it every week and when a pull request changes it.
+To run the same check, install [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
+0.20.2 and, from `core`:
+
+```sh
+cargo deny --locked check
+```
+
+Update a dependency before adding an exception, and remove an exception when
+its reason ends.
+
 ## Installation is part of a feature
 
 Keep the [installation guide](docs/INSTALLATION.md) and its Spanish version

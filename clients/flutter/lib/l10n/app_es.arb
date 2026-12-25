@@ -1096,6 +1096,7 @@
   "pushConnecting": "Conectando con tu servidor…",
   "pushPermission": "Permite las notificaciones de Arveil en los ajustes de Android y vuelve a activar los avisos.",
   "pushRefused": "Tu servidor ya no acepta la clave de avisos de este móvil. Arveil la renueva la próxima vez que se abra; si sigue así, desactiva y activa los avisos.",
+  "pushNative": "El servicio de avisos ha fallado en este dispositivo. Arveil lo intentará de nuevo; mientras tanto, abre la app para recibir mensajes.",
   "pushUnavailable": "No se pudieron actualizar los avisos. Revisa la conexión con el servidor y los permisos de Android.",
   "pushRemovalPending": "Los avisos están desactivados en este móvil. Aún no se pudo avisar al servidor; nada lo está escuchando.",
   "pushBattery": "Android puede pausar Arveil para ahorrar batería, lo que retrasa o detiene los avisos.",

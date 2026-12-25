@@ -150,6 +150,46 @@ pub struct OutboxRow {
     pub attempts: i64,
 }
 
+// The queries every refresh of the chat list, an open conversation or the
+// send queue repeats. They have names so that a test can ask SQLite for the
+// plan of the text that runs: each one must use an index of
+// [`crate::schema`], or its cost grows with everything ever sent.
+const NOTIFICATION_COUNTS: &str = "SELECT COALESCE(SUM(state = 'sealed'), 0),
+            COALESCE(SUM(state = 'undeliverable' OR (state = 'accepted' AND expires_at <= ?2)), 0)
+     FROM outbox WHERE event_id = ?1";
+const STATES_FOR_EVENT: &str =
+    "SELECT mailbox_id, state, expires_at FROM outbox WHERE event_id = ?1 ORDER BY id";
+const PENDING: &str =
+    "SELECT id, mailbox_id, delivery_id, event_id, hpke_enc, ciphertext, state, attempts
+     FROM outbox WHERE state = 'sealed' ORDER BY id";
+const EVENTS_COUNT: &str = "SELECT count(*) FROM events WHERE group_id = ?1";
+const EVENTS_PAGE: &str =
+    "SELECT id, event_id, kind, body, created_at, sender_device, sender_identity
+     FROM events
+     WHERE group_id = ?1 AND (?2 IS NULL OR id < ?2)
+     ORDER BY id DESC LIMIT ?3";
+const MARK_READ: &str = "INSERT INTO read_markers (group_id, cursor)
+     SELECT ?1, MIN(?2, newest)
+       FROM (SELECT MAX(id) AS newest FROM events WHERE group_id = ?1)
+      WHERE newest IS NOT NULL AND ?2 > 0
+     ON CONFLICT(group_id) DO UPDATE SET cursor = MAX(cursor, excluded.cursor)";
+
+fn unread_count_sql() -> String {
+    let not_unread = OWN_KINDS
+        .iter()
+        .chain(NOTICE_KINDS)
+        .map(|kind| format!("'{kind}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT count(*) FROM events
+          WHERE group_id = ?1
+            AND id > COALESCE((SELECT cursor FROM read_markers WHERE group_id = ?1), 0)
+            AND kind NOT IN ({not_unread})
+            AND (?2 IS NULL OR sender_identity IS NULL OR sender_identity != ?2)"
+    )
+}
+
 pub struct Delivery {
     conn: SharedConn,
 }
@@ -157,12 +197,11 @@ pub struct Delivery {
 impl Delivery {
     /// Pending and failed/expired notifications; acceptance is not delivery.
     pub fn notification_counts(&self, event: &[u8], now: i64) -> rusqlite::Result<(u32, u32)> {
-        self.conn.lock().query_row(
-            "SELECT COALESCE(SUM(state = 'sealed'), 0),
-                    COALESCE(SUM(state = 'undeliverable' OR (state = 'accepted' AND expires_at <= ?2)), 0)
-             FROM outbox WHERE event_id = ?1",
-            params![event, now], |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        self.conn
+            .lock()
+            .query_row(NOTIFICATION_COUNTS, params![event, now], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
     }
 
     /// Wrap an open profile connection. Opening the connection already
@@ -198,9 +237,7 @@ impl Delivery {
         now: i64,
     ) -> Result<Vec<(Vec<u8>, String)>, rusqlite::Error> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT mailbox_id, state, expires_at FROM outbox WHERE event_id = ?1 ORDER BY id",
-        )?;
+        let mut stmt = conn.prepare(STATES_FOR_EVENT)?;
         let rows = stmt.query_map(params![event_id], |r| {
             let mailbox: Vec<u8> = r.get(0)?;
             let state: String = r.get(1)?;
@@ -257,10 +294,7 @@ impl Delivery {
     /// retransmit; they are never regenerated.
     pub fn pending(&self) -> Result<Vec<OutboxRow>, rusqlite::Error> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, mailbox_id, delivery_id, event_id, hpke_enc, ciphertext, state, attempts
-             FROM outbox WHERE state = 'sealed' ORDER BY id",
-        )?;
+        let mut stmt = conn.prepare(PENDING)?;
         let rows = stmt.query_map([], |r| {
             Ok(OutboxRow {
                 id: r.get(0)?,
@@ -418,11 +452,7 @@ impl Delivery {
     /// them: a summary needs the number, not the bodies.
     pub fn events_count(&self, group_id: &[u8]) -> Result<usize, rusqlite::Error> {
         let conn = self.conn.lock();
-        let count: i64 = conn.query_row(
-            "SELECT count(*) FROM events WHERE group_id = ?1",
-            params![group_id],
-            |r| r.get(0),
-        )?;
+        let count: i64 = conn.query_row(EVENTS_COUNT, params![group_id], |r| r.get(0))?;
         Ok(count as usize)
     }
 
@@ -437,12 +467,7 @@ impl Delivery {
         limit: usize,
     ) -> Result<Vec<PagedEvent>, rusqlite::Error> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, event_id, kind, body, created_at, sender_device, sender_identity
-             FROM events
-             WHERE group_id = ?1 AND (?2 IS NULL OR id < ?2)
-             ORDER BY id DESC LIMIT ?3",
-        )?;
+        let mut stmt = conn.prepare(EVENTS_PAGE)?;
         let rows = stmt.query_map(params![group_id, before, limit as i64], |r| {
             Ok(PagedEvent {
                 cursor: r.get(0)?,
@@ -463,14 +488,7 @@ impl Delivery {
     /// marker in effect; 0 while nothing has been read.
     pub fn mark_read(&self, group_id: &[u8], cursor: i64) -> Result<i64, rusqlite::Error> {
         let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO read_markers (group_id, cursor)
-             SELECT ?1, MIN(?2, newest)
-               FROM (SELECT MAX(id) AS newest FROM events WHERE group_id = ?1)
-              WHERE newest IS NOT NULL AND ?2 > 0
-             ON CONFLICT(group_id) DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
-            params![group_id, cursor],
-        )?;
+        conn.execute(MARK_READ, params![group_id, cursor])?;
         drop(conn);
         self.read_cursor(group_id)
     }
@@ -492,23 +510,11 @@ impl Delivery {
         group_id: &[u8],
         own_identity: Option<&[u8]>,
     ) -> Result<u32, rusqlite::Error> {
-        let not_unread = OWN_KINDS
-            .iter()
-            .chain(NOTICE_KINDS)
-            .map(|kind| format!("'{kind}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        self.conn.lock().query_row(
-            &format!(
-                "SELECT count(*) FROM events
-                  WHERE group_id = ?1
-                    AND id > COALESCE((SELECT cursor FROM read_markers WHERE group_id = ?1), 0)
-                    AND kind NOT IN ({not_unread})
-                    AND (?2 IS NULL OR sender_identity IS NULL OR sender_identity != ?2)"
-            ),
-            params![group_id, own_identity],
-            |r| r.get(0),
-        )
+        self.conn
+            .lock()
+            .query_row(&unread_count_sql(), params![group_id, own_identity], |r| {
+                r.get(0)
+            })
     }
 
     pub fn events(&self, group_id: &[u8]) -> Result<Vec<EventRow>, rusqlite::Error> {

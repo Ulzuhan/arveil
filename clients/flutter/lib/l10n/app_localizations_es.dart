@@ -2297,6 +2297,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'Tu servidor ya no acepta la clave de avisos de este móvil. Arveil la renueva la próxima vez que se abra; si sigue así, desactiva y activa los avisos.';
 
   @override
+  String get pushNative =>
+      'El servicio de avisos ha fallado en este dispositivo. Arveil lo intentará de nuevo; mientras tanto, abre la app para recibir mensajes.';
+
+  @override
   String get pushUnavailable =>
       'No se pudieron actualizar los avisos. Revisa la conexión con el servidor y los permisos de Android.';
 
