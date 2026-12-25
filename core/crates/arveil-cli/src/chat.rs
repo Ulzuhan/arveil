@@ -43,6 +43,9 @@ pub(crate) fn cli_error(error: ApplicationError) -> CliError {
         | ApplicationError::FileSystem {
             source, partial, ..
         }
+        | ApplicationError::NoSpace {
+            source, partial, ..
+        }
         | ApplicationError::Internal {
             source, partial, ..
         } => {

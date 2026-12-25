@@ -239,3 +239,78 @@ fn an_identifier_shorter_than_its_abbreviation_is_shown_whole() {
     assert_eq!(short_hex(&[0xAB; 3], 4), "ababab");
     assert_eq!(short_hex(&[], 4), "");
 }
+
+#[test]
+fn a_profile_that_does_not_open_blames_the_room_only_when_nothing_fits() {
+    let fixture = Fixture::new();
+    let dir = fixture.config.dir();
+    assert!(!lacks_room(dir));
+    assert!(!lacks_room(&dir.join("absent")), "another failure");
+    assert!(!dir.join("client.db-room").exists());
+
+    let unreadable = || {
+        SharedConn::open_file(&dir.join("absent/client.db"))
+            .err()
+            .unwrap()
+    };
+    assert_eq!(
+        opening_error(unreadable(), || true).kind(),
+        FailureKind::NoSpace
+    );
+    assert_eq!(
+        opening_error(unreadable(), || false).kind(),
+        FailureKind::Storage
+    );
+    let wrong = SharedConn::open_file_keyed(&dir.join("client.db"), Some(&"45".repeat(32)))
+        .err()
+        .unwrap();
+    assert_eq!(
+        opening_error(wrong, || panic!("the file was read")).kind(),
+        FailureKind::Storage
+    );
+}
+
+#[test]
+fn a_device_without_room_says_so_wherever_the_write_happens() {
+    let fixture = Fixture::new();
+    let (conversation, _, _) = fixture.conversation(8);
+    let conn = SharedConn::open_file_keyed(
+        &fixture.config.dir().join("client.db"),
+        fixture.config.key(),
+    )
+    .unwrap();
+    let client = Client::open(conn.clone()).unwrap();
+    let engine = client.mls_engine(client.device().unwrap().unwrap().mls_identity());
+    let mut group = engine.load_group(&conversation.group_id).unwrap();
+    // The file may not grow past the pages it already has.
+    conn.lock()
+        .execute_batch("CREATE TABLE filler (v BLOB); PRAGMA max_page_count = 1;")
+        .unwrap();
+
+    let own: Result<(), CliError> = client.unit_of_work(|| {
+        conn.lock()
+            .execute("INSERT INTO filler VALUES (zeroblob(1000000))", [])?;
+        Ok(())
+    });
+    assert_eq!(own.unwrap_err().kind(), FailureKind::NoSpace);
+
+    // MLS keeps its state through its own errors.
+    let through_mls: Result<(), CliError> = client.unit_of_work(|| {
+        for _ in 0..200 {
+            group.commit(Vec::new()).map_err(protocol_error("commit"))?;
+            group
+                .apply_pending_commit()
+                .map_err(protocol_error("apply"))?;
+            group
+                .write_to_storage()
+                .map_err(storage_error("mls persist"))?;
+        }
+        Ok(())
+    });
+    let error = through_mls.unwrap_err();
+    assert_eq!(error.kind(), FailureKind::NoSpace, "{error}");
+    assert!(matches!(
+        application_error(Operation::QueueMessage, error),
+        ApplicationError::NoSpace { .. }
+    ));
+}

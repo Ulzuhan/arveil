@@ -115,7 +115,7 @@
   "errorProfileInUse": "El perfil está abierto en otra sesión. Ciérrala e inténtalo de nuevo.",
   "errorProfileClosing": "El perfil aún se está cerrando. Vuelve a intentarlo.",
   "errorProfileTooNew": "Una versión más reciente de Arveil guardó este perfil. Actualiza la app para abrirlo; el perfil no se ha modificado.",
-  "errorProfileUnusable": "No se pudo descifrar el perfil. Conserva los datos y comprueba su clave.",
+  "errorProfileUnusable": "Arveil no reconoce el perfil guardado con la clave de este dispositivo. No borres los datos: cierra la app y vuelve a intentarlo.",
   "errorProfileIo": "No se pudo acceder al perfil. Comprueba el espacio y los permisos del dispositivo.",
   "errorSecureStoragePrepare": "No se pudo preparar el almacenamiento seguro del perfil. Vuelve a intentarlo.",
   "errorTransport": "No se pudo conectar con el servidor. Comprueba la conexión y sigue las indicaciones de la operación pendiente.",
@@ -126,6 +126,7 @@
   "errorPairingExpired": "El código caducó sin respuesta del dispositivo administrador. Genera otro y pégalo allí antes de que caduque.",
   "errorQuota": "El servidor alcanzó uno de sus límites y no aceptó la operación. Espera unos minutos antes de volver a intentarlo; si se repite, avisa a quien lo administra.",
   "errorBusy": "Hay otra operación en curso. Espera y vuelve a intentarlo.",
+  "errorNoSpace": "No queda espacio en el dispositivo. Libera espacio y vuelve a intentarlo.",
   "errorStorage": "No se pudo guardar el avance. Comprueba el almacenamiento y vuelve a intentarlo.",
   "errorInterrupted": "La operación se interrumpió. Puedes volver a intentarlo.",
   "errorUnknown": "No se pudo completar la operación. Cierra el perfil y vuelve a abrirlo.",
@@ -178,6 +179,15 @@
   },
   "syncRefused": "El servidor rechazó la sincronización{last}",
   "@syncRefused": {
+    "description": "{last} is empty or syncLastSuffix.",
+    "placeholders": {
+      "last": {
+        "type": "String"
+      }
+    }
+  },
+  "syncLocalFailure": "No se pudo guardar en este dispositivo{last}",
+  "@syncLocalFailure": {
     "description": "{last} is empty or syncLastSuffix.",
     "placeholders": {
       "last": {
@@ -777,6 +787,7 @@
   "recoveryWarningTitle": "Comprueba las revocaciones",
   "offlineTitle": "Sin conexión",
   "syncRefusedTitle": "Sincronización rechazada",
+  "syncLocalFailureTitle": "No se pudo guardar",
   "conversationDetails": "Detalles de la conversación",
   "conversationPeople": "{count, plural, =1{1 persona} other{{count} personas}}",
   "@conversationPeople": {

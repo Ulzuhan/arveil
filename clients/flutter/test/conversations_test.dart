@@ -38,6 +38,7 @@ class ChatProfile extends FakeProfile {
   Completer<HistoryPageView>? history;
   Completer<List<ConversationView>>? initialRows;
   bool offline = false, failSave = false, partialCreate = false;
+  CommandError? syncFailure, actionFailure;
   int sends = 0, syncs = 0, creates = 0;
 
   /// The numbers the last creation was given, one per route.
@@ -131,6 +132,7 @@ class ChatProfile extends FakeProfile {
         reason: 'PRIVATE_DIAGNOSTIC',
       );
     }
+    if (syncFailure case final failure?) throw failure;
     return const SyncView(processedEnvelopes: 0);
   }
 
@@ -140,6 +142,7 @@ class ChatProfile extends FakeProfile {
     required String text,
   }) async {
     sends++;
+    if (actionFailure case final failure?) throw failure;
     if (save != null) return save!.future;
     if (failSave) {
       throw const CommandError.storage(
@@ -169,6 +172,7 @@ class ChatProfile extends FakeProfile {
     required List<String?> safetyNumbers,
   }) async {
     creates++;
+    if (actionFailure case final failure?) throw failure;
     createdNumbers = safetyNumbers;
     return ChatMutationView(
       groupId: 'group-a',
@@ -885,6 +889,78 @@ void main() {
       syncStatusText(SyncState.refused, null, now),
       'El servidor rechazó la sincronización',
     );
+    expect(
+      syncStatusText(SyncState.localFailure, null, now),
+      'No se pudo guardar en este dispositivo',
+    );
+  });
+
+  testWidgets('a failure to save is this device\'s, not a server refusal', (
+    tester,
+  ) async {
+    final profile = ChatProfile();
+    final chat = await open(tester, profile);
+    await chat.select(null);
+    for (final (failure, advice) in [
+      (
+        const CommandError.storage(
+          operation: 'sync',
+          reason: 'PRIVATE_DIAGNOSTIC',
+        ),
+        'Comprueba el almacenamiento',
+      ),
+      (
+        const CommandError.fileSystem(
+          operation: 'sync',
+          reason: 'PRIVATE_DIAGNOSTIC',
+        ),
+        'Comprueba el almacenamiento',
+      ),
+      (
+        const CommandError.noSpace(operation: 'sync'),
+        'No queda espacio en el dispositivo',
+      ),
+    ]) {
+      profile.syncFailure = failure;
+      await chat.sync();
+      await tester.pumpAndSettle();
+      expect(chat.syncState, SyncState.localFailure);
+      expect(find.text('No se pudo guardar'), findsOneWidget);
+      expect(
+        find.textContaining('No se pudo guardar en este dispositivo'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(advice), findsOneWidget);
+      expect(find.textContaining('servidor'), findsNothing);
+      expect(find.textContaining('PRIVATE_DIAGNOSTIC'), findsNothing);
+      // The next attempt does not turn it into a lack of connection.
+      profile.network = Completer<SyncView>();
+      final retry = chat.sync();
+      await tester.pump();
+      expect(chat.syncState, SyncState.syncing);
+      expect(find.text('No se pudo guardar'), findsOneWidget);
+      expect(find.text('Sin conexión'), findsNothing);
+      profile.network!.complete(const SyncView(processedEnvelopes: 0));
+      profile.network = null;
+      await retry;
+    }
+    // Sending or creating without room says so, not what else may be wrong.
+    profile.actionFailure = const CommandError.noSpace(operation: 'any');
+    await chat.select(row.groupId);
+    expect(await chat.send('hola'), isFalse);
+    expect(chat.error, contains('No queda espacio'));
+    expect(await chat.create(['ruta'], [null]), isNull);
+    expect(chat.error, contains('No queda espacio'));
+    profile.actionFailure = null;
+    await chat.select(null);
+    profile.syncFailure = const CommandError.protocol(
+      operation: 'sync',
+      reason: '',
+    );
+    await chat.sync();
+    await tester.pumpAndSettle();
+    expect(chat.syncState, SyncState.refused);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('a transport failure reads as offline, not as a server refusal', (

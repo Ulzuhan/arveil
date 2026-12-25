@@ -19,6 +19,7 @@ import 'conversation_text.dart';
 import 'requests_section.dart';
 import 'design/design.dart';
 import 'message_list.dart';
+import 'profile_session.dart' show failureText;
 import 'rust/api/profile.dart';
 
 export 'conversation_text.dart';
@@ -637,6 +638,20 @@ class ConversationsPageState extends State<ConversationsPage>
   Widget _banner(Widget banner) =>
       Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 0), child: banner);
 
+  /// How the banner names the last sync that did not work.
+  ({String title, IconData icon}) get _syncProblem =>
+      switch (chat.networkProblem) {
+        SyncState.refused => (
+          title: context.l10n.syncRefusedTitle,
+          icon: Icons.sync_problem,
+        ),
+        SyncState.localFailure => (
+          title: context.l10n.syncLocalFailureTitle,
+          icon: Icons.sd_card_alert_outlined,
+        ),
+        _ => (title: context.l10n.offlineTitle, icon: Icons.cloud_off_outlined),
+      };
+
   Widget _list() => ChatList(
     chat: chat,
     search: _search,
@@ -648,13 +663,9 @@ class ConversationsPageState extends State<ConversationsPage>
       ...widget.notices,
       if (chat.networkError case final message?)
         StatusBanner(
-          title: chat.syncState == SyncState.refused
-              ? context.l10n.syncRefusedTitle
-              : context.l10n.offlineTitle,
+          title: _syncProblem.title,
           body: message,
-          icon: chat.syncState == SyncState.refused
-              ? Icons.sync_problem
-              : Icons.cloud_off_outlined,
+          icon: _syncProblem.icon,
         ),
     ],
   );
@@ -733,13 +744,9 @@ class ConversationsPageState extends State<ConversationsPage>
           _banner(
             StatusBanner(
               key: const Key('conversation-offline'),
-              title: chat.syncState == SyncState.refused
-                  ? context.l10n.syncRefusedTitle
-                  : context.l10n.offlineTitle,
+              title: _syncProblem.title,
               body: chat.networkError,
-              icon: chat.syncState == SyncState.refused
-                  ? Icons.sync_problem
-                  : Icons.cloud_off_outlined,
+              icon: _syncProblem.icon,
             ),
           ),
         Expanded(
@@ -959,9 +966,14 @@ class _NewConversationPageState extends State<NewConversationPage> {
           _names.clear();
         });
       }
-    } catch (_) {
+    } catch (failure) {
       if (mounted && revision == _revision) {
-        setState(() => _error = context.l10n.newConversationRoutesInvalid);
+        setState(
+          () => _error = failureText(
+            failure,
+            context.l10n.newConversationRoutesInvalid,
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _checking = false);

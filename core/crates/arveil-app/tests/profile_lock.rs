@@ -160,3 +160,49 @@ fn symbolic_paths_cannot_bypass_the_process_lock() {
     drop(reopened);
     std::fs::remove_dir_all(root).ok();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_profile_that_cannot_be_read_does_not_blame_its_key() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let profile = test_profile("unreadable");
+    let open = |key: &str| {
+        Application::open(ProfileConfig::encrypted(&profile, key.repeat(64)).unwrap()).map(drop)
+    };
+    open("a").unwrap();
+
+    let allow = |mode| {
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o500);
+    let read_only = open("a");
+    allow(0o700);
+    assert!(
+        matches!(read_only, Err(ApplicationOpenError::Unreadable { .. })),
+        "{read_only:?}"
+    );
+
+    // A program that is not Arveil, such as a copy in progress.
+    let holder = rusqlite::Connection::open(profile.join("client.db")).unwrap();
+    holder
+        .execute_batch(&format!(
+            "PRAGMA key = \"x'{}'\"; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;",
+            "a".repeat(64)
+        ))
+        .unwrap();
+    let held = open("a");
+    assert!(
+        matches!(held, Err(ApplicationOpenError::Unreadable { .. })),
+        "{held:?}"
+    );
+    drop(holder);
+
+    let wrong = open("b");
+    assert!(
+        matches!(wrong, Err(ApplicationOpenError::Unusable { .. })),
+        "{wrong:?}"
+    );
+    open("a").unwrap();
+    std::fs::remove_dir_all(profile).ok();
+}

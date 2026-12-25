@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import 'design/design.dart';
+import 'profile_session.dart' show failureText;
 import 'rust/api/profile.dart';
 
 class DevicesPage extends StatefulWidget {
@@ -45,15 +46,15 @@ class _DevicesPageState extends State<DevicesPage> {
     String? error;
     try {
       await action?.call();
-    } catch (_) {
-      error = l10n.devicesOperationFailed;
+    } catch (failure) {
+      error = failureText(failure, l10n.devicesOperationFailed);
     }
     if (action != null) await widget.onChanged?.call();
     try {
       final inventory = await widget.profile.devices();
       if (mounted) setState(() => _inventory = inventory);
-    } catch (_) {
-      error = l10n.devicesReadFailed;
+    } catch (failure) {
+      error = failureText(failure, l10n.devicesReadFailed);
     }
     if (mounted) {
       setState(() {

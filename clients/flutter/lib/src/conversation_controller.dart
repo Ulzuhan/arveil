@@ -6,12 +6,22 @@ import 'package:flutter/foundation.dart';
 import '../l10n/l10n.dart';
 import 'attachment_files.dart';
 import 'diagnostics.dart';
+import 'profile_session.dart';
 import 'rust/api/profile.dart';
 
 /// What the screen can honestly say about reaching the server. Nothing
 /// here promises delivery: only when this device last synced, and why the
 /// last attempt did not.
-enum SyncState { never, syncing, synced, offline, refused }
+enum SyncState {
+  never,
+  syncing,
+  synced,
+  offline,
+  refused,
+
+  /// This device could not keep what arrived: its storage, not the server.
+  localFailure,
+}
 
 /// One line about synchronization, relative to `now`.
 String syncStatusText(SyncState state, DateTime? lastSynced, DateTime now) {
@@ -30,6 +40,7 @@ String syncStatusText(SyncState state, DateTime? lastSynced, DateTime now) {
     SyncState.synced => s.syncSynced(since(lastSynced ?? now)),
     SyncState.offline => s.syncOffline(last),
     SyncState.refused => s.syncRefused(last),
+    SyncState.localFailure => s.syncLocalFailure(last),
   };
 }
 
@@ -52,6 +63,10 @@ class ConversationController extends ChangeNotifier {
   bool creating = false;
   String? error;
   String? networkError;
+
+  /// How the sync that left [networkError] ended: it stays while the next one
+  /// runs.
+  SyncState networkProblem = SyncState.offline;
   SyncState syncState = SyncState.never;
 
   /// When the last sync this controller ran succeeded. Presentation only:
@@ -216,7 +231,7 @@ class ConversationController extends ChangeNotifier {
       return true;
     } catch (failure) {
       FailureLog.record(failure);
-      error = currentStrings.requestFailed;
+      error = failureText(failure, currentStrings.requestFailed);
       _changed();
       return false;
     }
@@ -254,7 +269,7 @@ class ConversationController extends ChangeNotifier {
       } while (_refreshAgain && !_disposed);
     } catch (failure) {
       FailureLog.record(failure);
-      error = currentStrings.chatErrorHistory;
+      error = failureText(failure, currentStrings.chatErrorHistory);
       _changed();
     }
   }
@@ -275,7 +290,7 @@ class ConversationController extends ChangeNotifier {
     } catch (failure) {
       FailureLog.record(failure);
       if (version == _selection) {
-        error = currentStrings.chatErrorConversation;
+        error = failureText(failure, currentStrings.chatErrorConversation);
       }
     } finally {
       if (version == _selection) loading = false;
@@ -382,7 +397,7 @@ class ConversationController extends ChangeNotifier {
     } catch (failure) {
       FailureLog.record(failure);
       if (version == _selection) {
-        error = currentStrings.chatErrorOlder;
+        error = failureText(failure, currentStrings.chatErrorOlder);
       }
     } finally {
       if (version == _selection) loadingOlder = false;
@@ -416,14 +431,24 @@ class ConversationController extends ChangeNotifier {
           syncState = SyncState.synced;
         } catch (failure) {
           FailureLog.record(failure);
-          // Only a transport failure means the server was not reached; any
-          // other typed refusal came from a server that answered.
-          syncState = failure is CommandError_Transport
-              ? SyncState.offline
-              : SyncState.refused;
-          networkError = syncState == SyncState.offline
-              ? currentStrings.chatSyncPending
-              : currentStrings.chatSyncRefused;
+          // Only a transport failure means the server was not reached, and
+          // a failure to save is this device's; any other typed refusal came
+          // from a server that answered.
+          final (state, message) = switch (failure) {
+            CommandError_Transport() => (
+              SyncState.offline,
+              currentStrings.chatSyncPending,
+            ),
+            CommandError_Storage() ||
+            CommandError_FileSystem() ||
+            CommandError_NoSpace() => (
+              SyncState.localFailure,
+              describeFailure(failure),
+            ),
+            _ => (SyncState.refused, currentStrings.chatSyncRefused),
+          };
+          syncState = networkProblem = state;
+          networkError = message;
           _syncAgain = false;
         }
         await refresh();
@@ -456,7 +481,7 @@ class ConversationController extends ChangeNotifier {
       return true;
     } catch (failure) {
       FailureLog.record(failure);
-      error = currentStrings.chatSaveUnconfirmed;
+      error = failureText(failure, currentStrings.chatSaveUnconfirmed);
       return false;
     } finally {
       sending = false;
@@ -477,7 +502,7 @@ class ConversationController extends ChangeNotifier {
       return true;
     } catch (failure) {
       FailureLog.record(failure);
-      error = currentStrings.chatFileSaveUnconfirmed;
+      error = failureText(failure, currentStrings.chatFileSaveUnconfirmed);
       _changed();
       return false;
     }
@@ -498,7 +523,7 @@ class ConversationController extends ChangeNotifier {
       );
     } catch (failure) {
       FailureLog.record(failure);
-      error = currentStrings.chatTransferIncomplete;
+      error = failureText(failure, currentStrings.chatTransferIncomplete);
     } finally {
       activeTransfers.remove(id);
       if (activeTransfers.isEmpty) {
@@ -516,7 +541,7 @@ class ConversationController extends ChangeNotifier {
       error = null;
     } catch (failure) {
       FailureLog.record(failure);
-      error = currentStrings.chatCancelFailed;
+      error = failureText(failure, currentStrings.chatCancelFailed);
     }
     await refresh();
     _changed();
@@ -572,7 +597,7 @@ class ConversationController extends ChangeNotifier {
       return result.groupId;
     } catch (failure) {
       FailureLog.record(failure);
-      error = currentStrings.chatCreateUnconfirmed;
+      error = failureText(failure, currentStrings.chatCreateUnconfirmed);
       return null;
     } finally {
       creating = false;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:arveil/main.dart';
 import 'package:arveil/src/profile_session.dart';
@@ -262,6 +263,28 @@ void main() {
       );
       expect(describeFailure(failure), isNot(contains('/private-fixture')));
     }
+  });
+
+  test('a full device asks for space, never for a key or the server', () {
+    for (final failure in [
+      const CommandError.noSpace(operation: 'sync'),
+      const FileSystemException('', '/private-fixture', OSError('', 28)),
+    ]) {
+      expect(
+        describeFailure(failure),
+        'No queda espacio en el dispositivo. '
+        'Libera espacio y vuelve a intentarlo.',
+      );
+    }
+    final unread = describeFailure(
+      const ProfileError.io(path: '/private-fixture', reason: ''),
+    );
+    expect(unread, contains('espacio'));
+    expect(unread, isNot(contains('clave')));
+    expect(
+      describeFailure(const ProfileError.unusable(path: '', reason: '')),
+      contains('No borres los datos'),
+    );
   });
 
   test('a relay limit asks for a wait, never for other data or a kit', () {

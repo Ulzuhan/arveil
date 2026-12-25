@@ -33,7 +33,7 @@ Flutter → puente Rust ─┴→ arveil-app → arveil-core
 | Exclusión por operación | Sincronización, consulta de KeyPackages por red y reposición comparten una exclusión por perfil. `CompleteLink` y `ConfirmPairing` comparten otra exclusión, para evitar finalizadores simultáneos. Las consultas pueden avanzar durante esperas de red. |
 | Exclusión transaccional | [SharedConn::unit_of_work](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-core/src/storage.rs) mantiene un mutex reentrante durante toda la transacción; los callbacks de almacenamiento MLS pueden utilizar la misma conexión. `Client.conn` es privado. |
 | Transporte con límites de tiempo | [carrier.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/carrier.rs) limita conexión, handshake, petición y cierre. Un timeout de petición elimina el socket y el estado Noise. Se exige reconexión. |
-| Descargas recuperables | Un error de transporte conserva `file-pending` y el archivo `.part`; una sincronización posterior puede reanudar. No se convierte ese fallo transitorio en indisponibilidad definitiva. |
+| Descargas recuperables | Un error de transporte conserva `file-pending` y el archivo `.part`; una sincronización posterior puede reanudar. No se convierte ese fallo transitorio en indisponibilidad definitiva. Un archivo que este dispositivo no puede escribir, por falta de espacio por ejemplo, también queda pendiente, y los mensajes de esa sincronización se confirman igualmente. |
 | Alta y vinculación reutilizables | [onboarding.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/onboarding.rs) contiene identidad, inscripción, grants y emparejamiento. [link.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-cli/src/link.rs) es presentación. |
 | Emparejamiento explícito | Inicio, espera, aprobación, consulta, confirmación y cancelación identifican la sesión. Se comprueban código y caducidad antes de iniciar la finalización. Cancelar tras el punto de compromiso devuelve `AlreadyCommitted`. |
 | Finalización reanudable | Grant directo y confirmación comparten `complete_device_link`. Las fases persistidas avanzan desde `Committing` hasta `Complete`; se valida la identidad del grant de reintento. Las pruebas cubren fallo inicial de red, éxito posterior y confirmaciones concurrentes con un solo buzón/ruta. |
@@ -390,7 +390,12 @@ tenía.
 - Un perfil con una versión más reciente se rechaza antes de que la conexión
   escriba nada, incluido el pragma del modo de diario. La aplicación devuelve
   `ProfileTooNew`; la GUI pide actualizar la app e indica que el perfil no se ha
-  modificado. Una clave incorrecta se sigue informando como antes.
+  modificado.
+- `Unusable` significa que el archivo se leyó y esta clave no lo abre, o que sus
+  tablas no son las de un perfil. Un archivo que no se puede leer o escribir (sin
+  espacio o permiso, un error del disco, otro programa que lo retiene) da
+  `Unreadable`, y la GUI pide comprobar el espacio y los permisos del dispositivo
+  sin mencionar la clave.
 - Las builds hasta `0.1.0+11` no leen la versión. La versión 1 no cambia
   ninguna tabla existente salvo esa reparación, así que siguen abriendo un
   perfil adoptado, pero una migración posterior puede no ser compatible con
@@ -561,10 +566,12 @@ Evidencia:
     número de seguridad. `chat history` en la CLI los imprime en una línea.
 - **Estado de sincronización.** El controlador de conversaciones mantiene una
   proyección solo de presentación: nunca sincronizado, sincronizando,
-  sincronizado (con la hora del último éxito), sin conexión o rechazado. Solo
-  un error de transporte tipado cuenta como sin conexión; cualquier otro fallo
-  viene de un servidor que respondió. La pantalla muestra una línea sobre la
-  última sincronización correcta y nunca afirma que algo se haya entregado.
+  sincronizado (con la hora del último éxito), sin conexión, rechazado o no
+  guardado. Solo un error de transporte tipado cuenta como sin conexión. Un error
+  de almacenamiento, de archivos o de falta de espacio (`NoSpace`) es de este
+  dispositivo y se muestra como tal; cualquier otro fallo viene de un servidor
+  que respondió. La pantalla muestra una línea sobre la última sincronización
+  correcta y nunca afirma que algo se haya entregado.
 
 Evidencia:
 

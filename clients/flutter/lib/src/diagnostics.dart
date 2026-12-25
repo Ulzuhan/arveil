@@ -29,6 +29,7 @@ String failureCode(Object failure) {
     CommandError_Quota(:final operation) => 'quota:${op(operation)}',
     CommandError_Domain(:final operation) => 'domain:${op(operation)}',
     CommandError_FileSystem(:final operation) => 'filesystem:${op(operation)}',
+    CommandError_NoSpace(:final operation) => 'nospace:${op(operation)}',
     CommandError_Internal(:final operation) => 'internal:${op(operation)}',
     CommandError_Interrupted() => 'interrupted',
     ProfileError_BadKey() => 'profile:bad-key',

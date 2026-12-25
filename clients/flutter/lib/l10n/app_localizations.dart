@@ -737,7 +737,7 @@ abstract class AppLocalizations {
   /// No description provided for @errorProfileUnusable.
   ///
   /// In es, this message translates to:
-  /// **'No se pudo descifrar el perfil. Conserva los datos y comprueba su clave.'**
+  /// **'Arveil no reconoce el perfil guardado con la clave de este dispositivo. No borres los datos: cierra la app y vuelve a intentarlo.'**
   String get errorProfileUnusable;
 
   /// No description provided for @errorProfileIo.
@@ -799,6 +799,12 @@ abstract class AppLocalizations {
   /// In es, this message translates to:
   /// **'Hay otra operación en curso. Espera y vuelve a intentarlo.'**
   String get errorBusy;
+
+  /// No description provided for @errorNoSpace.
+  ///
+  /// In es, this message translates to:
+  /// **'No queda espacio en el dispositivo. Libera espacio y vuelve a intentarlo.'**
+  String get errorNoSpace;
 
   /// No description provided for @errorStorage.
   ///
@@ -871,6 +877,12 @@ abstract class AppLocalizations {
   /// In es, this message translates to:
   /// **'El servidor rechazó la sincronización{last}'**
   String syncRefused(String last);
+
+  /// {last} is empty or syncLastSuffix.
+  ///
+  /// In es, this message translates to:
+  /// **'No se pudo guardar en este dispositivo{last}'**
+  String syncLocalFailure(String last);
 
   /// No description provided for @chatErrorHistory.
   ///
@@ -2563,6 +2575,12 @@ abstract class AppLocalizations {
   /// In es, this message translates to:
   /// **'Sincronización rechazada'**
   String get syncRefusedTitle;
+
+  /// No description provided for @syncLocalFailureTitle.
+  ///
+  /// In es, this message translates to:
+  /// **'No se pudo guardar'**
+  String get syncLocalFailureTitle;
 
   /// No description provided for @conversationDetails.
   ///

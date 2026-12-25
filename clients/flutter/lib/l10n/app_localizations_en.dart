@@ -388,7 +388,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorProfileUnusable =>
-      'The profile could not be decrypted. Keep the data and check its key.';
+      'Arveil does not recognise the saved profile with this device\'s key. Do not delete the data: close the app and try again.';
 
   @override
   String get errorProfileIo =>
@@ -429,6 +429,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get errorBusy =>
       'Another operation is in progress. Wait and try again.';
+
+  @override
+  String get errorNoSpace =>
+      'There is no space left on the device. Free some space and try again.';
 
   @override
   String get errorStorage =>
@@ -479,6 +483,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String syncRefused(String last) {
     return 'The server refused to sync$last';
+  }
+
+  @override
+  String syncLocalFailure(String last) {
+    return 'Could not save on this device$last';
   }
 
   @override
@@ -1546,6 +1555,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syncRefusedTitle => 'Sync refused';
+
+  @override
+  String get syncLocalFailureTitle => 'Could not save';
 
   @override
   String get conversationDetails => 'Conversation details';

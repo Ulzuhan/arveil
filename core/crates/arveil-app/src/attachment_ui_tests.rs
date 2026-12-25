@@ -12,6 +12,7 @@ struct Probe {
     interrupt_download: AtomicBool,
     fetches: Mutex<Vec<u64>>,
     mode: AtomicUsize, // 1: bad hash, 2: oversized reply, 3: expired, 4: denied
+    acked: Mutex<Vec<Vec<u8>>>,
     gate: AtomicBool,
     blocked: Mutex<Option<mpsc::Sender<()>>>,
     release: tokio::sync::Notify,
@@ -193,6 +194,22 @@ async fn serve(
                         data,
                     }
                 }
+            }
+            Payload::ManifestGet { .. } => Payload::ManifestLatest { manifest: vec![] },
+            Payload::KeyPackagesStatus => Payload::KeyPackagesAvailable { count: 100 },
+            Payload::EnvelopeFetch { .. } => Payload::Envelopes {
+                items: vec![arveil_core::channel::codec::EnvelopeItem {
+                    seq: 5,
+                    delivery_id: vec![6; 16],
+                    hpke_enc: vec![],
+                    ciphertext: vec![],
+                }],
+                next_cursor: 5,
+            },
+            Payload::EnvelopeAck { delivery_ids, .. } => {
+                let ids = delivery_ids.into_iter().map(|id| id.into_vec());
+                probe.acked.lock().unwrap().extend(ids);
+                Payload::Ack
             }
             other => panic!("unexpected test payload: {other:?}"),
         };
@@ -456,4 +473,43 @@ fn bad_ciphertext_size_expiry_and_denial_never_export_unverified_bytes() {
         .record_event(&f.group, &invalid, "file-pending", &d.encode().unwrap())
         .unwrap();
     assert_eq!(f.state(&invalid).state, AttachmentState::Invalid);
+}
+
+#[test]
+fn a_file_that_cannot_be_written_waits_without_holding_back_the_messages() {
+    let relay = Relay::new();
+    let mut f = Fixture::new(&relay);
+    let bytes = vec![42; BLOB_CHUNK + 1];
+    let id = f
+        .app
+        .queue_attachment(f.group.clone(), "same.txt".into(), bytes.clone())
+        .unwrap();
+    f.app
+        .resume_attachment(relay.bootstrap(), f.group.clone(), id.clone())
+        .unwrap();
+    let incoming = f.receive(&id);
+    f.app.close();
+    // The files of this profile go to a folder, as the CLI keeps them.
+    let config = ProfileConfig::encrypted(f.config.dir(), "19".repeat(32)).unwrap();
+    let mailbox = [3; 16];
+    let s = local(&config).unwrap();
+    assert!(s.delivery.record_incoming(&mailbox, &[6; 16], 5).unwrap());
+    let downloads = config.dir().join("downloads");
+    std::fs::write(&downloads, b"not a folder").unwrap();
+    f.app = Application::open(config).unwrap();
+
+    let error = f.app.sync(&relay.bootstrap()).unwrap_err();
+    assert!(
+        matches!(error, ApplicationError::FileSystem { .. }),
+        "{error:?}"
+    );
+    assert_eq!(*relay.probe.acked.lock().unwrap(), [vec![6; 16]]);
+    assert_eq!(s.delivery.cursor(&mailbox).unwrap(), 5);
+    let pending = s.delivery.events_of_kind("file-pending").unwrap();
+    assert_eq!(pending[0].0, incoming);
+
+    std::fs::remove_file(&downloads).unwrap();
+    f.app.sync(&relay.bootstrap()).unwrap();
+    assert_eq!(std::fs::read(downloads.join("same.txt")).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 1);
 }

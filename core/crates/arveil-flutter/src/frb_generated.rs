@@ -4320,13 +4320,19 @@ impl SseDecode for crate::api::profile::CommandError {
             }
             8 => {
                 let mut var_operation = <String>::sse_decode(deserializer);
+                return crate::api::profile::CommandError::NoSpace {
+                    operation: var_operation,
+                };
+            }
+            9 => {
+                let mut var_operation = <String>::sse_decode(deserializer);
                 let mut var_reason = <String>::sse_decode(deserializer);
                 return crate::api::profile::CommandError::Internal {
                     operation: var_operation,
                     reason: var_reason,
                 };
             }
-            9 => {
+            10 => {
                 let mut var_reason = <String>::sse_decode(deserializer);
                 return crate::api::profile::CommandError::Interrupted { reason: var_reason };
             }
@@ -6087,14 +6093,17 @@ impl flutter_rust_bridge::IntoDart for crate::api::profile::CommandError {
                 reason.into_into_dart().into_dart(),
             ]
             .into_dart(),
+            crate::api::profile::CommandError::NoSpace { operation } => {
+                [8.into_dart(), operation.into_into_dart().into_dart()].into_dart()
+            }
             crate::api::profile::CommandError::Internal { operation, reason } => [
-                8.into_dart(),
+                9.into_dart(),
                 operation.into_into_dart().into_dart(),
                 reason.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::profile::CommandError::Interrupted { reason } => {
-                [9.into_dart(), reason.into_into_dart().into_dart()].into_dart()
+                [10.into_dart(), reason.into_into_dart().into_dart()].into_dart()
             }
             _ => {
                 unimplemented!("");
@@ -7226,13 +7235,17 @@ impl SseEncode for crate::api::profile::CommandError {
                 <String>::sse_encode(operation, serializer);
                 <String>::sse_encode(reason, serializer);
             }
-            crate::api::profile::CommandError::Internal { operation, reason } => {
+            crate::api::profile::CommandError::NoSpace { operation } => {
                 <i32>::sse_encode(8, serializer);
+                <String>::sse_encode(operation, serializer);
+            }
+            crate::api::profile::CommandError::Internal { operation, reason } => {
+                <i32>::sse_encode(9, serializer);
                 <String>::sse_encode(operation, serializer);
                 <String>::sse_encode(reason, serializer);
             }
             crate::api::profile::CommandError::Interrupted { reason } => {
-                <i32>::sse_encode(9, serializer);
+                <i32>::sse_encode(10, serializer);
                 <String>::sse_encode(reason, serializer);
             }
             _ => {

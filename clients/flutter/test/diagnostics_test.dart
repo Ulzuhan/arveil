@@ -151,6 +151,10 @@ void main() {
       ),
       'quota:begin-pairing',
     );
+    expect(
+      failureCode(const CommandError.noSpace(operation: 'queue-message')),
+      'nospace:queue-message',
+    );
     expect(failureCode(StateError('/srv/SECRET-PATH/profile')), 'other');
   });
 

@@ -7,6 +7,7 @@ import '../l10n/l10n.dart';
 import 'design/design.dart';
 import 'design/qr_code.dart';
 import 'own_route.dart';
+import 'profile_session.dart' show failureText;
 import 'qr_scanner.dart';
 import 'rust/api/profile.dart';
 import 'share_text.dart';
@@ -66,8 +67,8 @@ class _MyCardPageState extends State<MyCardPage> {
       final name = _name.text.trim();
       await widget.profile.setCardName(name: name.isEmpty ? null : name);
       _say(l10n.cardNameSaved);
-    } catch (_) {
-      _say(l10n.cardNameInvalid);
+    } catch (failure) {
+      _say(failureText(failure, l10n.cardNameInvalid));
     }
   }
 
@@ -81,8 +82,8 @@ class _MyCardPageState extends State<MyCardPage> {
         _say(l10n.cardLinkCopied);
       }
       await _load();
-    } catch (_) {
-      _say(l10n.cardFailed);
+    } catch (failure) {
+      _say(failureText(failure, l10n.cardFailed));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -94,8 +95,8 @@ class _MyCardPageState extends State<MyCardPage> {
       await widget.profile.closeCard(secret: card.secret);
       _say(l10n.cardRevoked);
       await _load();
-    } catch (_) {
-      _say(l10n.cardFailed);
+    } catch (failure) {
+      _say(failureText(failure, l10n.cardFailed));
     }
   }
 
@@ -321,11 +322,11 @@ Future<String?> openContactCard(
   final CardPreviewView preview;
   try {
     preview = await profile.previewCard(text: text);
-  } catch (_) {
+  } catch (failure) {
     if (context.mounted) {
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text(l10n.cardOpenFailed)));
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(failureText(failure, l10n.cardOpenFailed))),
+      );
     }
     return null;
   }
@@ -384,11 +385,11 @@ Future<String?> openContactCard(
       scanned: scanned,
     );
     return result.groupId;
-  } catch (_) {
+  } catch (failure) {
     if (context.mounted) {
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text(l10n.cardStartFailed)));
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(failureText(failure, l10n.cardStartFailed))),
+      );
     }
     return null;
   }

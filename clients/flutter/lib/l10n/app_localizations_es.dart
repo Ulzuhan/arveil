@@ -391,7 +391,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get errorProfileUnusable =>
-      'No se pudo descifrar el perfil. Conserva los datos y comprueba su clave.';
+      'Arveil no reconoce el perfil guardado con la clave de este dispositivo. No borres los datos: cierra la app y vuelve a intentarlo.';
 
   @override
   String get errorProfileIo =>
@@ -432,6 +432,10 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get errorBusy =>
       'Hay otra operación en curso. Espera y vuelve a intentarlo.';
+
+  @override
+  String get errorNoSpace =>
+      'No queda espacio en el dispositivo. Libera espacio y vuelve a intentarlo.';
 
   @override
   String get errorStorage =>
@@ -482,6 +486,11 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String syncRefused(String last) {
     return 'El servidor rechazó la sincronización$last';
+  }
+
+  @override
+  String syncLocalFailure(String last) {
+    return 'No se pudo guardar en este dispositivo$last';
   }
 
   @override
@@ -1557,6 +1566,9 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get syncRefusedTitle => 'Sincronización rechazada';
+
+  @override
+  String get syncLocalFailureTitle => 'No se pudo guardar';
 
   @override
   String get conversationDetails => 'Detalles de la conversación';

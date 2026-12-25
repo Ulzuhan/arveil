@@ -82,20 +82,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::carrier::{Bootstrap, CliError, Connection, FailureKind};
 
-fn storage_error<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
-    move |error| CliError::Storage(format!("{context}: {error}"))
+fn storage_error<E: std::error::Error + 'static>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
+    move |error| CliError::local(CliError::Storage, context, &error)
 }
 
-fn protocol_error<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
-    move |error| CliError::Protocol(format!("{context}: {error}"))
+fn protocol_error<E: std::error::Error + 'static>(
+    context: &str,
+) -> impl FnOnce(E) -> CliError + '_ {
+    move |error| CliError::local(CliError::Protocol, context, &error)
 }
 
-fn domain_error<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
-    move |error| CliError::Domain(format!("{context}: {error}"))
+fn domain_error<E: std::error::Error + 'static>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
+    move |error| CliError::local(CliError::Domain, context, &error)
 }
 
-fn filesystem_error<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
-    move |error| CliError::FileSystem(format!("{context}: {error}"))
+fn filesystem_error(context: &str) -> impl FnOnce(std::io::Error) -> CliError + '_ {
+    move |error| CliError::local(CliError::FileSystem, context, &error)
 }
 
 /// A business operation exposed to every Arveil front end.
@@ -818,6 +820,15 @@ pub enum ApplicationError {
         source: CliError,
         partial: OperationResult,
     },
+    /// The device has no room left: nothing of this operation was saved
+    /// after that point, and a retry works once there is space.
+    #[error("no space left on the device during {operation:?}: {source}")]
+    NoSpace {
+        operation: Operation,
+        #[source]
+        source: CliError,
+        partial: OperationResult,
+    },
     #[error("internal failure during {operation:?}: {source}")]
     Internal {
         operation: Operation,
@@ -848,6 +859,7 @@ impl ApplicationError {
             | Self::Quota { operation, .. }
             | Self::Domain { operation, .. }
             | Self::FileSystem { operation, .. }
+            | Self::NoSpace { operation, .. }
             | Self::Internal { operation, .. } => Some(*operation),
             Self::Busy { operation, .. } | Self::Panicked { operation } => Some(*operation),
             Self::Interrupted { .. } => None,
@@ -869,6 +881,7 @@ impl ApplicationError {
             | Self::Quota { partial, .. }
             | Self::Domain { partial, .. }
             | Self::FileSystem { partial, .. }
+            | Self::NoSpace { partial, .. }
             | Self::Internal { partial, .. }
             | Self::Interrupted { partial, .. } => partial,
             // A refusal never started, and a panic left nothing a caller
@@ -1801,8 +1814,17 @@ pub enum ApplicationOpenError {
         found: u32,
         supported: u32,
     },
+    /// The file was read and is not a profile this key and this build open.
     #[error("cannot open client profile {}: {source}", path.display())]
     Unusable {
+        path: PathBuf,
+        #[source]
+        source: CliError,
+    },
+    /// The file could not be read or written: no space or permission, a disk
+    /// error, or another program holding it. It says nothing of the key.
+    #[error("cannot read client profile {}: {source}", path.display())]
+    Unreadable {
         path: PathBuf,
         #[source]
         source: CliError,
@@ -2057,9 +2079,6 @@ fn executor_for(config: ProfileConfig) -> Result<Arc<SerialExecutor>, Applicatio
         path: dir.clone(),
         source,
     };
-    std::fs::create_dir_all(config.dir())
-        .map_err(filesystem_error("data dir"))
-        .map_err(unusable)?;
     let conn = SharedConn::open_file_keyed(&config.dir().join("client.db"), config.key()).map_err(
         |error| match error {
             StorageError::SchemaTooNew { found, supported } => {
@@ -2069,6 +2088,10 @@ fn executor_for(config: ProfileConfig) -> Result<Arc<SerialExecutor>, Applicatio
                     supported,
                 }
             }
+            other if other.is_unreadable() => ApplicationOpenError::Unreadable {
+                path: dir.clone(),
+                source: storage_error("storage")(other),
+            },
             other => unusable(storage_error("storage")(other)),
         },
     )?;
@@ -3561,6 +3584,11 @@ fn classified_error(
             source,
             partial,
         },
+        FailureKind::NoSpace => ApplicationError::NoSpace {
+            operation,
+            source,
+            partial,
+        },
         FailureKind::Internal => ApplicationError::Internal {
             operation,
             source,
@@ -3982,8 +4010,31 @@ fn archived_conversations(
 fn open_client(config: &ProfileConfig) -> Result<Client, CliError> {
     std::fs::create_dir_all(config.dir()).map_err(filesystem_error("data dir"))?;
     let conn = SharedConn::open_file_keyed(&config.dir().join("client.db"), config.key())
-        .map_err(storage_error("storage"))?;
+        .map_err(|error| opening_error(error, || lacks_room(config.dir())))?;
     Client::open(conn).map_err(storage_error("client"))
+}
+
+/// SQLite needs files of its own beside the database, and when they do not fit
+/// it only says that it cannot open the database or that a write failed.
+fn opening_error(error: StorageError, lacks_room: impl FnOnce() -> bool) -> CliError {
+    if error.is_unreadable() && lacks_room() {
+        CliError::NoSpace(format!("storage: {error}"))
+    } else {
+        storage_error("storage")(error)
+    }
+}
+
+/// Whether a small file no longer fits in `dir`. The free space a system
+/// reports counts room that it does not give, so this writes one.
+fn lacks_room(dir: &Path) -> bool {
+    use std::io::Write;
+    let probe = dir.join("client.db-room");
+    let written = std::fs::File::create(&probe).and_then(|mut file| {
+        file.write_all(&vec![0; 1 << 20])?;
+        file.sync_all()
+    });
+    std::fs::remove_file(&probe).ok();
+    written.is_err_and(|error| filesystem_error("room")(error).kind() == FailureKind::NoSpace)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5441,6 +5492,9 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
             Ok(None) => record_change(StateChange::DuplicateDelivery {
                 delivery_id: item.delivery_id.clone(),
             }),
+            // Not a matter of this envelope: none can be kept until there
+            // is room, and the person has to know.
+            Err(e) if e.kind() == FailureKind::NoSpace => return Err(e),
             Err(e) => {
                 record_change(StateChange::DeliveryDeferred {
                     delivery_id: item.delivery_id.clone(),
@@ -5456,8 +5510,18 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     // credential; a network failure here waits for the next sync.
     let _ = requests::settle_in_person(&s, &engine, &mut conn).await;
     let _ = invitations::settle(&s, &engine, &mut conn).await;
-    if !config.manual_attachments {
-        download_pending(&s, &mut conn, config).await?;
+    // A file that this device cannot write stays pending, and is reported at
+    // the end: the messages are already kept, so they are acknowledged first.
+    let downloaded = if config.manual_attachments {
+        Ok(())
+    } else {
+        download_pending(&s, &mut conn, config).await
+    };
+    if downloaded
+        .as_ref()
+        .is_err_and(|error| !matches!(error.kind(), FailureKind::NoSpace | FailureKind::FileSystem))
+    {
+        return downloaded;
     }
     let unacked = s
         .delivery
@@ -5494,7 +5558,7 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     devices::prepare(config)?;
     publish_pending(config, &s, &mut conn).await?;
     conn.close().await;
-    Ok(())
+    downloaded
 }
 
 /// Ask the relay for the newest manifest of every identity in this
@@ -5936,19 +6000,36 @@ async fn download_pending(
         }
         let outcome = match failure {
             Some(reason) => Err(reason),
-            None => attachments::decrypt(&d, &ciphertext)
-                .map_err(|e| e.to_string())
-                .and_then(|plain| {
+            None => match attachments::decrypt(&d, &ciphertext) {
+                Ok(plain) => {
                     let target = dir.join(d.safe_name());
-                    std::fs::write(&target, &plain)
-                        .map(|_| target)
-                        .map_err(|e| e.to_string())
-                })
-                .inspect(|_| {
-                    // The whole file is verified and written: the partial
-                    // copy has no further use.
-                    let _ = std::fs::remove_file(&part);
-                }),
+                    // Beside its target, which may be on another disk than
+                    // the profile, and hidden, as no received name is.
+                    let unfinished = dir.join(".download.new");
+                    let written = std::fs::write(&unfinished, &plain)
+                        .and_then(|_| std::fs::rename(&unfinished, &target));
+                    match written {
+                        Ok(()) => {
+                            // The whole file is verified and written: the
+                            // partial copy has no further use.
+                            let _ = std::fs::remove_file(&part);
+                            Ok(target)
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&unfinished);
+                            let reason = e.to_string();
+                            // Without room the file stays pending, with what
+                            // was downloaded, for a later sync.
+                            let error = filesystem_error("file")(e);
+                            if error.kind() == FailureKind::NoSpace {
+                                return Err(error);
+                            }
+                            Err(reason)
+                        }
+                    }
+                }
+                Err(e) => Err(e.to_string()),
+            },
         };
         match outcome {
             Ok(target) => {

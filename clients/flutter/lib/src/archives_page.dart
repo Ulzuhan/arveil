@@ -4,9 +4,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show PlatformInt64;
 import '../l10n/l10n.dart';
 import 'design/design.dart';
+import 'diagnostics.dart' show FailureLog;
 import 'archive_files.dart';
 import 'attachment_files.dart';
 import 'export_secret.dart';
+import 'profile_session.dart' show failureText;
 import 'rust/api/profile.dart';
 
 class ArchivesPage extends StatefulWidget {
@@ -68,9 +70,10 @@ class _ArchivesPageState extends State<ArchivesPage>
     });
     try {
       await action();
-    } catch (_) {
+    } catch (failure) {
+      FailureLog.record(failure);
       if (mounted) {
-        setState(() => _error = l10n.archiveFailed);
+        setState(() => _error = failureText(failure, l10n.archiveFailed));
       }
     } finally {
       if (mounted) setState(() => _busy = false);

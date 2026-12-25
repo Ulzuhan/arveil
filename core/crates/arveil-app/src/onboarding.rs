@@ -185,9 +185,9 @@ pub(super) fn client_error(
 ) -> impl FnOnce(arveil_core::client::ClientError) -> CliError + '_ {
     move |error| match error {
         arveil_core::client::ClientError::Sqlite(error) => {
-            CliError::Storage(format!("{context}: {error}"))
+            CliError::local(CliError::Storage, context, &error)
         }
-        error => CliError::Domain(format!("{context}: {error}")),
+        error => CliError::local(CliError::Domain, context, &error),
     }
 }
 

@@ -571,7 +571,7 @@ extension CommandErrorPatterns on CommandError {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CommandError_Busy value)?  busy,TResult Function( CommandError_Panicked value)?  panicked,TResult Function( CommandError_Transport value)?  transport,TResult Function( CommandError_Storage value)?  storage,TResult Function( CommandError_Protocol value)?  protocol,TResult Function( CommandError_Quota value)?  quota,TResult Function( CommandError_Domain value)?  domain,TResult Function( CommandError_FileSystem value)?  fileSystem,TResult Function( CommandError_Internal value)?  internal,TResult Function( CommandError_Interrupted value)?  interrupted,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( CommandError_Busy value)?  busy,TResult Function( CommandError_Panicked value)?  panicked,TResult Function( CommandError_Transport value)?  transport,TResult Function( CommandError_Storage value)?  storage,TResult Function( CommandError_Protocol value)?  protocol,TResult Function( CommandError_Quota value)?  quota,TResult Function( CommandError_Domain value)?  domain,TResult Function( CommandError_FileSystem value)?  fileSystem,TResult Function( CommandError_NoSpace value)?  noSpace,TResult Function( CommandError_Internal value)?  internal,TResult Function( CommandError_Interrupted value)?  interrupted,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case CommandError_Busy() when busy != null:
@@ -582,7 +582,8 @@ return storage(_that);case CommandError_Protocol() when protocol != null:
 return protocol(_that);case CommandError_Quota() when quota != null:
 return quota(_that);case CommandError_Domain() when domain != null:
 return domain(_that);case CommandError_FileSystem() when fileSystem != null:
-return fileSystem(_that);case CommandError_Internal() when internal != null:
+return fileSystem(_that);case CommandError_NoSpace() when noSpace != null:
+return noSpace(_that);case CommandError_Internal() when internal != null:
 return internal(_that);case CommandError_Interrupted() when interrupted != null:
 return interrupted(_that);case _:
   return orElse();
@@ -602,7 +603,7 @@ return interrupted(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CommandError_Busy value)  busy,required TResult Function( CommandError_Panicked value)  panicked,required TResult Function( CommandError_Transport value)  transport,required TResult Function( CommandError_Storage value)  storage,required TResult Function( CommandError_Protocol value)  protocol,required TResult Function( CommandError_Quota value)  quota,required TResult Function( CommandError_Domain value)  domain,required TResult Function( CommandError_FileSystem value)  fileSystem,required TResult Function( CommandError_Internal value)  internal,required TResult Function( CommandError_Interrupted value)  interrupted,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( CommandError_Busy value)  busy,required TResult Function( CommandError_Panicked value)  panicked,required TResult Function( CommandError_Transport value)  transport,required TResult Function( CommandError_Storage value)  storage,required TResult Function( CommandError_Protocol value)  protocol,required TResult Function( CommandError_Quota value)  quota,required TResult Function( CommandError_Domain value)  domain,required TResult Function( CommandError_FileSystem value)  fileSystem,required TResult Function( CommandError_NoSpace value)  noSpace,required TResult Function( CommandError_Internal value)  internal,required TResult Function( CommandError_Interrupted value)  interrupted,}){
 final _that = this;
 switch (_that) {
 case CommandError_Busy():
@@ -613,7 +614,8 @@ return storage(_that);case CommandError_Protocol():
 return protocol(_that);case CommandError_Quota():
 return quota(_that);case CommandError_Domain():
 return domain(_that);case CommandError_FileSystem():
-return fileSystem(_that);case CommandError_Internal():
+return fileSystem(_that);case CommandError_NoSpace():
+return noSpace(_that);case CommandError_Internal():
 return internal(_that);case CommandError_Interrupted():
 return interrupted(_that);}
 }
@@ -629,7 +631,7 @@ return interrupted(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CommandError_Busy value)?  busy,TResult? Function( CommandError_Panicked value)?  panicked,TResult? Function( CommandError_Transport value)?  transport,TResult? Function( CommandError_Storage value)?  storage,TResult? Function( CommandError_Protocol value)?  protocol,TResult? Function( CommandError_Quota value)?  quota,TResult? Function( CommandError_Domain value)?  domain,TResult? Function( CommandError_FileSystem value)?  fileSystem,TResult? Function( CommandError_Internal value)?  internal,TResult? Function( CommandError_Interrupted value)?  interrupted,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( CommandError_Busy value)?  busy,TResult? Function( CommandError_Panicked value)?  panicked,TResult? Function( CommandError_Transport value)?  transport,TResult? Function( CommandError_Storage value)?  storage,TResult? Function( CommandError_Protocol value)?  protocol,TResult? Function( CommandError_Quota value)?  quota,TResult? Function( CommandError_Domain value)?  domain,TResult? Function( CommandError_FileSystem value)?  fileSystem,TResult? Function( CommandError_NoSpace value)?  noSpace,TResult? Function( CommandError_Internal value)?  internal,TResult? Function( CommandError_Interrupted value)?  interrupted,}){
 final _that = this;
 switch (_that) {
 case CommandError_Busy() when busy != null:
@@ -640,7 +642,8 @@ return storage(_that);case CommandError_Protocol() when protocol != null:
 return protocol(_that);case CommandError_Quota() when quota != null:
 return quota(_that);case CommandError_Domain() when domain != null:
 return domain(_that);case CommandError_FileSystem() when fileSystem != null:
-return fileSystem(_that);case CommandError_Internal() when internal != null:
+return fileSystem(_that);case CommandError_NoSpace() when noSpace != null:
+return noSpace(_that);case CommandError_Internal() when internal != null:
 return internal(_that);case CommandError_Interrupted() when interrupted != null:
 return interrupted(_that);case _:
   return null;
@@ -659,7 +662,7 @@ return interrupted(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String operation,  int active)?  busy,TResult Function( String operation)?  panicked,TResult Function( String operation,  String reason)?  transport,TResult Function( String operation,  String reason)?  storage,TResult Function( String operation,  String reason)?  protocol,TResult Function( String operation,  String reason)?  quota,TResult Function( String operation,  String reason)?  domain,TResult Function( String operation,  String reason)?  fileSystem,TResult Function( String operation,  String reason)?  internal,TResult Function( String reason)?  interrupted,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String operation,  int active)?  busy,TResult Function( String operation)?  panicked,TResult Function( String operation,  String reason)?  transport,TResult Function( String operation,  String reason)?  storage,TResult Function( String operation,  String reason)?  protocol,TResult Function( String operation,  String reason)?  quota,TResult Function( String operation,  String reason)?  domain,TResult Function( String operation,  String reason)?  fileSystem,TResult Function( String operation)?  noSpace,TResult Function( String operation,  String reason)?  internal,TResult Function( String reason)?  interrupted,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case CommandError_Busy() when busy != null:
 return busy(_that.operation,_that.active);case CommandError_Panicked() when panicked != null:
@@ -669,7 +672,8 @@ return storage(_that.operation,_that.reason);case CommandError_Protocol() when p
 return protocol(_that.operation,_that.reason);case CommandError_Quota() when quota != null:
 return quota(_that.operation,_that.reason);case CommandError_Domain() when domain != null:
 return domain(_that.operation,_that.reason);case CommandError_FileSystem() when fileSystem != null:
-return fileSystem(_that.operation,_that.reason);case CommandError_Internal() when internal != null:
+return fileSystem(_that.operation,_that.reason);case CommandError_NoSpace() when noSpace != null:
+return noSpace(_that.operation);case CommandError_Internal() when internal != null:
 return internal(_that.operation,_that.reason);case CommandError_Interrupted() when interrupted != null:
 return interrupted(_that.reason);case _:
   return orElse();
@@ -689,7 +693,7 @@ return interrupted(_that.reason);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String operation,  int active)  busy,required TResult Function( String operation)  panicked,required TResult Function( String operation,  String reason)  transport,required TResult Function( String operation,  String reason)  storage,required TResult Function( String operation,  String reason)  protocol,required TResult Function( String operation,  String reason)  quota,required TResult Function( String operation,  String reason)  domain,required TResult Function( String operation,  String reason)  fileSystem,required TResult Function( String operation,  String reason)  internal,required TResult Function( String reason)  interrupted,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String operation,  int active)  busy,required TResult Function( String operation)  panicked,required TResult Function( String operation,  String reason)  transport,required TResult Function( String operation,  String reason)  storage,required TResult Function( String operation,  String reason)  protocol,required TResult Function( String operation,  String reason)  quota,required TResult Function( String operation,  String reason)  domain,required TResult Function( String operation,  String reason)  fileSystem,required TResult Function( String operation)  noSpace,required TResult Function( String operation,  String reason)  internal,required TResult Function( String reason)  interrupted,}) {final _that = this;
 switch (_that) {
 case CommandError_Busy():
 return busy(_that.operation,_that.active);case CommandError_Panicked():
@@ -699,7 +703,8 @@ return storage(_that.operation,_that.reason);case CommandError_Protocol():
 return protocol(_that.operation,_that.reason);case CommandError_Quota():
 return quota(_that.operation,_that.reason);case CommandError_Domain():
 return domain(_that.operation,_that.reason);case CommandError_FileSystem():
-return fileSystem(_that.operation,_that.reason);case CommandError_Internal():
+return fileSystem(_that.operation,_that.reason);case CommandError_NoSpace():
+return noSpace(_that.operation);case CommandError_Internal():
 return internal(_that.operation,_that.reason);case CommandError_Interrupted():
 return interrupted(_that.reason);}
 }
@@ -715,7 +720,7 @@ return interrupted(_that.reason);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String operation,  int active)?  busy,TResult? Function( String operation)?  panicked,TResult? Function( String operation,  String reason)?  transport,TResult? Function( String operation,  String reason)?  storage,TResult? Function( String operation,  String reason)?  protocol,TResult? Function( String operation,  String reason)?  quota,TResult? Function( String operation,  String reason)?  domain,TResult? Function( String operation,  String reason)?  fileSystem,TResult? Function( String operation,  String reason)?  internal,TResult? Function( String reason)?  interrupted,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String operation,  int active)?  busy,TResult? Function( String operation)?  panicked,TResult? Function( String operation,  String reason)?  transport,TResult? Function( String operation,  String reason)?  storage,TResult? Function( String operation,  String reason)?  protocol,TResult? Function( String operation,  String reason)?  quota,TResult? Function( String operation,  String reason)?  domain,TResult? Function( String operation,  String reason)?  fileSystem,TResult? Function( String operation)?  noSpace,TResult? Function( String operation,  String reason)?  internal,TResult? Function( String reason)?  interrupted,}) {final _that = this;
 switch (_that) {
 case CommandError_Busy() when busy != null:
 return busy(_that.operation,_that.active);case CommandError_Panicked() when panicked != null:
@@ -725,7 +730,8 @@ return storage(_that.operation,_that.reason);case CommandError_Protocol() when p
 return protocol(_that.operation,_that.reason);case CommandError_Quota() when quota != null:
 return quota(_that.operation,_that.reason);case CommandError_Domain() when domain != null:
 return domain(_that.operation,_that.reason);case CommandError_FileSystem() when fileSystem != null:
-return fileSystem(_that.operation,_that.reason);case CommandError_Internal() when internal != null:
+return fileSystem(_that.operation,_that.reason);case CommandError_NoSpace() when noSpace != null:
+return noSpace(_that.operation);case CommandError_Internal() when internal != null:
 return internal(_that.operation,_that.reason);case CommandError_Interrupted() when interrupted != null:
 return interrupted(_that.reason);case _:
   return null;
@@ -1270,6 +1276,72 @@ class _$CommandError_FileSystemCopyWithImpl<$Res>
   return _then(CommandError_FileSystem(
 operation: null == operation ? _self.operation : operation // ignore: cast_nullable_to_non_nullable
 as String,reason: null == reason ? _self.reason : reason // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class CommandError_NoSpace extends CommandError {
+  const CommandError_NoSpace({required this.operation}): super._();
+  
+
+ final  String operation;
+
+/// Create a copy of CommandError
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$CommandError_NoSpaceCopyWith<CommandError_NoSpace> get copyWith => _$CommandError_NoSpaceCopyWithImpl<CommandError_NoSpace>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is CommandError_NoSpace&&(identical(other.operation, operation) || other.operation == operation));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,operation);
+
+@override
+String toString() {
+  return 'CommandError.noSpace(operation: $operation)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $CommandError_NoSpaceCopyWith<$Res> implements $CommandErrorCopyWith<$Res> {
+  factory $CommandError_NoSpaceCopyWith(CommandError_NoSpace value, $Res Function(CommandError_NoSpace) _then) = _$CommandError_NoSpaceCopyWithImpl;
+@useResult
+$Res call({
+ String operation
+});
+
+
+
+
+}
+/// @nodoc
+class _$CommandError_NoSpaceCopyWithImpl<$Res>
+    implements $CommandError_NoSpaceCopyWith<$Res> {
+  _$CommandError_NoSpaceCopyWithImpl(this._self, this._then);
+
+  final CommandError_NoSpace _self;
+  final $Res Function(CommandError_NoSpace) _then;
+
+/// Create a copy of CommandError
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? operation = null,}) {
+  return _then(CommandError_NoSpace(
+operation: null == operation ? _self.operation : operation // ignore: cast_nullable_to_non_nullable
 as String,
   ));
 }

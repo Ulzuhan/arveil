@@ -58,7 +58,9 @@ class ChatList extends StatelessWidget {
                 ),
                 reached: switch (chat.syncState) {
                   SyncState.synced => true,
-                  SyncState.offline || SyncState.refused => false,
+                  SyncState.offline ||
+                  SyncState.refused ||
+                  SyncState.localFailure => false,
                   SyncState.never || SyncState.syncing => null,
                 },
               ),

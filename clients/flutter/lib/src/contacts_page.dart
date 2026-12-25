@@ -4,6 +4,7 @@ import '../l10n/l10n.dart';
 import 'contact_cards.dart';
 import 'invitations_page.dart';
 import 'design/design.dart';
+import 'profile_session.dart' show failureText;
 import 'qr_scanner.dart';
 import 'rust/api/profile.dart';
 
@@ -54,9 +55,11 @@ class _ContactsPageState extends State<ContactsPage> {
           (id) => !contacts.any((c) => c.identityId == id && _available(c)),
         );
       });
-    } catch (_) {
+    } catch (failure) {
       if (mounted) {
-        setState(() => _error = context.l10n.contactsReadFailed);
+        setState(
+          () => _error = failureText(failure, context.l10n.contactsReadFailed),
+        );
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -383,9 +386,11 @@ class _ContactEditorPageState extends State<ContactEditorPage> {
         _preview = preview;
         _checkedRoute = route;
       });
-    } catch (_) {
+    } catch (failure) {
       if (mounted) {
-        setState(() => _error = context.l10n.contactRouteInvalid);
+        setState(
+          () => _error = failureText(failure, context.l10n.contactRouteInvalid),
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -420,9 +425,11 @@ class _ContactEditorPageState extends State<ContactEditorPage> {
         _mismatch = false;
         _notice = context.l10n.contactSaved;
       });
-    } catch (_) {
+    } catch (failure) {
       if (mounted) {
-        setState(() => _error = context.l10n.contactSaveFailed);
+        setState(
+          () => _error = failureText(failure, context.l10n.contactSaveFailed),
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -448,9 +455,11 @@ class _ContactEditorPageState extends State<ContactEditorPage> {
           _notice = context.l10n.contactVerifiedNotice;
         });
       }
-    } catch (_) {
+    } catch (failure) {
       if (mounted) {
-        setState(() => _error = context.l10n.contactVerifyFailed);
+        setState(
+          () => _error = failureText(failure, context.l10n.contactVerifyFailed),
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);

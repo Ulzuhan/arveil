@@ -3617,11 +3617,13 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
           reason: dco_decode_String(raw[2]),
         );
       case 8:
+        return CommandError_NoSpace(operation: dco_decode_String(raw[1]));
+      case 9:
         return CommandError_Internal(
           operation: dco_decode_String(raw[1]),
           reason: dco_decode_String(raw[2]),
         );
-      case 9:
+      case 10:
         return CommandError_Interrupted(reason: dco_decode_String(raw[1]));
       default:
         throw Exception("unreachable");
@@ -4740,12 +4742,15 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
         );
       case 8:
         var var_operation = sse_decode_String(deserializer);
+        return CommandError_NoSpace(operation: var_operation);
+      case 9:
+        var var_operation = sse_decode_String(deserializer);
         var var_reason = sse_decode_String(deserializer);
         return CommandError_Internal(
           operation: var_operation,
           reason: var_reason,
         );
-      case 9:
+      case 10:
         var var_reason = sse_decode_String(deserializer);
         return CommandError_Interrupted(reason: var_reason);
       default:
@@ -6124,15 +6129,18 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
         sse_encode_i_32(7, serializer);
         sse_encode_String(operation, serializer);
         sse_encode_String(reason, serializer);
+      case CommandError_NoSpace(operation: final operation):
+        sse_encode_i_32(8, serializer);
+        sse_encode_String(operation, serializer);
       case CommandError_Internal(
         operation: final operation,
         reason: final reason,
       ):
-        sse_encode_i_32(8, serializer);
+        sse_encode_i_32(9, serializer);
         sse_encode_String(operation, serializer);
         sse_encode_String(reason, serializer);
       case CommandError_Interrupted(reason: final reason):
-        sse_encode_i_32(9, serializer);
+        sse_encode_i_32(10, serializer);
         sse_encode_String(reason, serializer);
     }
   }

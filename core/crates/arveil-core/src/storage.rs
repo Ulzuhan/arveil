@@ -78,6 +78,35 @@ pub enum StorageError {
     UnsupportedSchema { table: String, detail: String },
 }
 
+impl StorageError {
+    /// Whether the file could not be read or written, as opposed to read and
+    /// not recognised. The profile itself may be intact: another key or
+    /// another file would not help.
+    pub fn is_unreadable(&self) -> bool {
+        matches!(self, Self::Sqlite(error) if is_unreadable(error))
+    }
+}
+
+/// Whether SQLite could not reach the file: no space or permission, a disk
+/// error, or another program holding it.
+pub fn is_unreadable(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(
+        error.sqlite_error_code(),
+        Some(
+            PermissionDenied
+                | DatabaseBusy
+                | DatabaseLocked
+                | ReadOnly
+                | SystemIoFailure
+                | DiskFull
+                | CannotOpen
+                | FileLockingProtocolFailed
+                | NoLargeFileSupport
+        )
+    )
+}
+
 /// Minimum SQLite version carrying the WAL-reset fix required by ADR-004.
 pub const MIN_SQLITE_VERSION: &str = "3.51.3";
 const MIN_SQLITE_VERSION_NUMBER: i32 = 3_051_003;
@@ -85,7 +114,8 @@ const MIN_SQLITE_VERSION_NUMBER: i32 = 3_051_003;
 /// Apply the raw key and prove it opens the file. The key pragma must be
 /// the first statement on the connection; the read that follows is what
 /// tells a wrong key from a right one, since SQLCipher only fails when it
-/// tries to decrypt a page.
+/// tries to decrypt a page. It then says that the file is not a database;
+/// any other failure is about the file and says nothing of the key.
 fn unlock(conn: &Connection, key: &str) -> Result<(), StorageError> {
     let key = key.trim();
     if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -100,8 +130,10 @@ fn unlock(conn: &Connection, key: &str) -> Result<(), StorageError> {
     // The key is validated hex above, so this literal cannot inject.
     conn.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))?;
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-        .map_err(|_| StorageError::WrongKey)?;
-    Ok(())
+        .map_err(|error| match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::NotADatabase) => StorageError::WrongKey,
+            _ => StorageError::Sqlite(error),
+        })
 }
 
 /// Shared handle to the core's single connection. Cloning shares it.
@@ -268,6 +300,52 @@ mod tests {
             Err(StorageError::BadKey)
         ));
         assert!(SharedConn::open_file(&path).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two reasons that have nothing to do with the key: a directory where SQLite cannot create its working files, and a file
+    /// another program holds.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_taken_for_another_key() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("arveil-unreadable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("client.db");
+        let (key, other) = ("a".repeat(64), "b".repeat(64));
+        drop(SharedConn::open_file_keyed(&path, Some(&key)).unwrap());
+
+        let allow = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o500);
+        let read_only = SharedConn::open_file_keyed(&path, Some(&key));
+        allow(0o700);
+        assert!(
+            matches!(&read_only, Err(error) if error.is_unreadable()),
+            "{read_only:?}"
+        );
+
+        let holder = Connection::open(&path).unwrap();
+        unlock(&holder, &key).unwrap();
+        holder
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        let waiting = Connection::open(&path).unwrap();
+        waiting.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let held = unlock(&waiting, &key);
+        assert!(
+            matches!(&held, Err(error) if error.is_unreadable()),
+            "{held:?}"
+        );
+        drop((waiting, holder));
+
+        // The file is intact, and another key is still told apart.
+        let wrong = SharedConn::open_file_keyed(&path, Some(&other));
+        assert!(matches!(&wrong, Err(StorageError::WrongKey)), "{wrong:?}");
+        assert!(!wrong.unwrap_err().is_unreadable());
+        SharedConn::open_file_keyed(&path, Some(&key)).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 
