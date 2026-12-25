@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../l10n/l10n.dart';
+import '../about_page.dart' show ArveilLinks;
 import '../design/design.dart';
+import '../links.dart';
 import 'controller.dart';
 
 /// Hands the controller down without rebuilding on its changes: those come
@@ -197,6 +199,42 @@ class UpdatesPage extends StatelessWidget {
     _ => l10n.updatesErrorNetwork,
   };
 
+  /// An announcement past its date is for its distributor to renew. Only a
+  /// clock that runs ahead makes one look so before time, and nothing here
+  /// can tell, so the device's date is shown too.
+  Widget _failure(BuildContext context, String code) {
+    final l10n = context.l10n;
+    final expired = controller.expired;
+    if (expired == null) {
+      return StatusBanner(
+        title: _error(l10n, code),
+        icon: Icons.error_outline,
+        tone: BannerTone.error,
+      );
+    }
+    final today = shortDate(l10n, controller.now().toLocal());
+    return StatusBanner(
+      title: l10n.updatesNotRenewed(shortDate(l10n, expired.toLocal())),
+      body: controller.clockBehind
+          ? l10n.updatesClockBehind(today)
+          : l10n.updatesNotRenewedDetail(today),
+      icon: Icons.error_outline,
+      tone: BannerTone.error,
+      actions: [
+        TextButton.icon(
+          key: const Key('updates-releases'),
+          onPressed: () => followLink(
+            context,
+            ArveilLinks.releases,
+            open: controller.installer.open,
+          ),
+          icon: const Icon(Icons.open_in_new),
+          label: Text(l10n.updatesReleases),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(context.l10n.updatesTitle)),
@@ -241,6 +279,14 @@ class UpdatesPage extends StatelessWidget {
                       icon: const Icon(Icons.refresh),
                       label: Text(l10n.updatesCheck),
                     ),
+                    if (controller.lastSuccess case final success?) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        l10n.updatesLastSuccess(
+                          shortDate(l10n, success.toLocal()),
+                        ),
+                      ),
+                    ],
                     if (controller.phase == UpdatePhase.checking) ...[
                       const SizedBox(height: 16),
                       LinearProgressIndicator(
@@ -341,11 +387,7 @@ class UpdatesPage extends StatelessWidget {
                   ],
                   if (controller.error case final code?) ...[
                     const SizedBox(height: 24),
-                    StatusBanner(
-                      title: _error(l10n, code),
-                      icon: Icons.error_outline,
-                      tone: BannerTone.error,
-                    ),
+                    _failure(context, code),
                   ],
                 ],
               ),

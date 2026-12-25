@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:arveil/src/incoming_links.dart';
 import 'package:arveil/src/contacts_page.dart';
 import 'package:arveil/src/design/design.dart';
 import 'package:arveil/src/rust/api/profile.dart';
+import 'package:arveil/src/updates/controller.dart';
+import 'package:arveil/src/updates/manifest.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'contacts_test.dart' show AddressProfile, person;
 import 'devices_test.dart' show DevicesProfile;
 import 'navigation_test.dart' show HomeProfile, desktop, openHome, phone;
+import 'updates_test.dart' show FakeInstaller, FakeTransport, MemoryStore;
 import 'widget_test.dart' show destination, openSetting, openSettings, relay;
 
 class SettingsProfile extends HomeProfile {
@@ -126,6 +130,34 @@ class RevocationProfile extends SettingsProfile {
   }
 }
 
+/// A week of automatic checks, the first of which failed [failing] before the
+/// last one.
+Future<UpdateController> automaticChecks(Duration failing) async {
+  final last = DateTime.utc(2030, 1, 10, 12);
+  final updates = UpdateController(
+    config: UpdateConfig(
+      feed: Uri.parse('https://updates.example.org/clients.json'),
+      publicKey: List.filled(32, 0),
+      channel: 'beta',
+    ),
+    store: MemoryStore()
+      ..value = jsonEncode({
+        'schema': 2,
+        'automatic': true,
+        'lastAttempt': last.toIso8601String(),
+        'failingSince': last.subtract(failing).toIso8601String(),
+        'feeds': <String, Object>{},
+      }),
+    transport: FakeTransport(),
+    installer: FakeInstaller(),
+    verifier: (_, _, _) async => false,
+    now: () => last,
+  );
+  await updates.load();
+  addTearDown(updates.dispose);
+  return updates;
+}
+
 void main() {
   testWidgets('a revocation completing after leaving still refreshes the kit', (
     tester,
@@ -203,6 +235,35 @@ void main() {
       isTrue,
       reason: 'the row draws itself as needing the user',
     );
+  });
+
+  testWidgets('a week of failed automatic checks marks the updates row', (
+    tester,
+  ) async {
+    const week = Duration(days: 7);
+    for (final (failing, marked) in [
+      (week - const Duration(seconds: 1), false),
+      (week, true),
+    ]) {
+      final updates = await automaticChecks(failing);
+      await openHome(
+        tester,
+        desktop,
+        profile: SettingsProfile(),
+        updates: updates,
+      );
+      await openSettings(tester);
+      expect(
+        tester.widget<SettingsRow>(row('open-updates')).attention,
+        marked,
+        reason: '$failing',
+      );
+      expect(
+        find.text('No se pueden comprobar desde el 3/1/2030'),
+        marked ? findsOneWidget : findsNothing,
+      );
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('a linked device explains where the kit is exported', (

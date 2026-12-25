@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'l10n/l10n.dart';
 import 'src/appearance.dart';
 import 'src/design/theme.dart';
+import 'src/diagnostics.dart' show appBuildTime;
 import 'src/incoming_links.dart';
 import 'src/kit_files.dart';
 import 'src/onboarding.dart';
@@ -28,6 +29,7 @@ Future<void> main() async {
   if (Platform.isAndroid || Platform.isMacOS) {
     updates = UpdateController(
       notifyOnly: Platform.isMacOS,
+      built: DateTime.tryParse(appBuildTime),
       config: UpdateConfig.fromEnvironment(),
       store: FileUpdateStore(await getApplicationSupportDirectory()),
       transport: HttpsUpdateTransport(

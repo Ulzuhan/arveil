@@ -2,6 +2,7 @@
 """Build experimental client packages. Credentials and build logs stay local."""
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -30,6 +31,16 @@ PRIVATE_PATH = re.compile(rb"/(?:Users|home)/[A-Za-z0-9._-]+/")
 def run(args, *, cwd=ROOT, env=None):
     return subprocess.run(args, cwd=cwd, env=env, check=True, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+
+
+def source_defines(name, number, revision):
+    """What the app may say about its own source: the version and commit in its
+    diagnostic report, and when that commit was made. A device whose date is
+    earlier has a wrong clock."""
+    made = datetime.fromtimestamp(int(run(["git", "show", "-s", "--format=%ct", revision])), timezone.utc)
+    return [f"--dart-define=ARVEIL_VERSION={name}+{number}",
+            f"--dart-define=ARVEIL_REVISION={revision}",
+            f"--dart-define=ARVEIL_BUILD_TIME={made:%Y-%m-%dT%H:%M:%SZ}"]
 
 
 def private_json(path, value):
@@ -345,13 +356,11 @@ def package(args):
         staged.mkdir()
         # Debug symbols stay private; the signed packages contain only runtime files.
         symbols = scratch / "symbols"
-        # The app's diagnostic report names the version and commit it was built from.
         target = {"macos": "macos", "android": "apk", "android-bundle": "appbundle"}[args.platform]
         command = [args.flutter, "build", target,
                    "--release", "--target=lib/main.dart", f"--build-name={name}",
                    f"--build-number={number}", f"--split-debug-info={symbols}",
-                   f"--dart-define=ARVEIL_VERSION={name}+{number}",
-                   f"--dart-define=ARVEIL_REVISION={revision}"]
+                   *source_defines(name, number, revision)]
         if update_config:
             defines = scratch / "update-config.json"
             private_json(defines, update_config)

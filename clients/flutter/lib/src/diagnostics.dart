@@ -13,6 +13,9 @@ import 'updates/manifest.dart';
 const appVersion = String.fromEnvironment('ARVEIL_VERSION');
 const appRevision = String.fromEnvironment('ARVEIL_REVISION');
 
+/// When that commit was made, in UTC.
+const appBuildTime = String.fromEnvironment('ARVEIL_BUILD_TIME');
+
 final _operation = RegExp(r'^[a-z0-9-]{1,40}$');
 
 /// What kind of failure happened and during which operation: never its

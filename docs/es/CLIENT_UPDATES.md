@@ -47,6 +47,20 @@ usuario. No se ofrece como alternativa desinstalar, volver a una versión
 anterior ni borrar los datos. Un anuncio caducado debe renovarse antes de
 instalar.
 
+Cuando el anuncio ha caducado, la app dice que quien la distribuye no lo ha
+renovado, con la fecha firmada y la del propio dispositivo, y ofrece la página de
+versiones del proyecto. No puede distinguir un reloj adelantado de una renovación
+que falta, y por eso muestra las dos fechas. Si la fecha del dispositivo es
+anterior a la del commit empaquetado (`ARVEIL_BUILD_TIME`), seguro que está mal y
+la app lo dice. Un anuncio caducado nunca descarga ni instala nada, ni
+hace avanzar la secuencia conocida. Un anuncio anterior al conocido se rechaza
+como tal, sea cual sea su fecha.
+
+Con la comprobación automática activada, **Ajustes → Actualizaciones** queda
+marcado, con la fecha del primer fallo, cuando las comprobaciones llevan una
+semana fallando sin ninguna correcta entre medias. Activarla empieza la cuenta de
+nuevo. La pantalla muestra también la fecha de la última comprobación correcta.
+
 Una oferta que caduca, o que supera un anuncio más reciente, desaparece de la
 pantalla. Una comprobación que falla, por falta de conexión o porque el
 servicio respondió mal, conserva una oferta que sigue siendo válida, con su
@@ -292,15 +306,19 @@ que arranca la app, así que no queda tras instalarlo. La app vuelve a calcular
 el hash de los bytes mientras los copia a la sesión de instalación.
 
 `updates.json`, en el directorio de soporte de la aplicación, guarda si
-activaste la comprobación, el último intento y, para cada clave de
-actualización y canal, la secuencia más alta aceptada junto con el resumen
-(digest) de su carga útil. Una build con otra clave u otro canal empieza su
+activaste la comprobación, las fechas del último intento y del último éxito; con
+la comprobación automática activada, la del primer fallo desde ese éxito o desde
+que se activó; y, para cada clave de actualización y canal, la secuencia más alta
+aceptada junto con el resumen (digest) de su carga útil. Las fechas del éxito y
+del fallo solo informan: las versiones anteriores las ignoran, una ilegible se
+descarta y no poder escribir la del fallo no detiene las actualizaciones. Una
+build con otra clave u otro canal empieza su
 propio historial en cero; los demás conservan su protección. No contiene
 información del perfil. La sustitución
 atómica de ese archivo debe completarse antes de ofrecer un anuncio. Se permite
 repetir exactamente el mismo anuncio; no se permite una secuencia menor ni una
-carga útil distinta con la misma secuencia. Si falla la lectura o la escritura,
-se bloquea en vez de restablecer esa protección. No borres los datos de la app
+carga útil distinta con la misma secuencia. Si falla cualquier otra lectura o
+escritura, se bloquea en vez de restablecer esa protección. No borres los datos de la app
 para recuperarlo: también borra el perfil cifrado. Borrar el almacenamiento de
 la app o un atacante local con privilegios puede restablecer este estado.
 

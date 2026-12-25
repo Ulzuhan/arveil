@@ -377,8 +377,44 @@ abstract class AppLocalizations {
   /// No description provided for @updatesErrorExpired.
   ///
   /// In es, this message translates to:
-  /// **'El anuncio de actualización ha caducado. Comprueba la fecha del dispositivo y vuelve a buscar actualizaciones.'**
+  /// **'Esta oferta ha caducado. Vuelve a buscar actualizaciones.'**
   String get updatesErrorExpired;
+
+  /// No description provided for @updatesNotRenewed.
+  ///
+  /// In es, this message translates to:
+  /// **'Quien distribuye Arveil no ha renovado el anuncio de actualizaciones, que caducó el {date}.'**
+  String updatesNotRenewed(String date);
+
+  /// No description provided for @updatesNotRenewedDetail.
+  ///
+  /// In es, this message translates to:
+  /// **'La app sigue funcionando. Puedes ver si hay una versión nueva en la página de versiones. Para este dispositivo hoy es {today}: si no es así, corrige la fecha y vuelve a buscar.'**
+  String updatesNotRenewedDetail(String today);
+
+  /// No description provided for @updatesClockBehind.
+  ///
+  /// In es, this message translates to:
+  /// **'La app sigue funcionando. Este dispositivo dice que hoy es {today}, antes de que se hiciera esta versión de Arveil: corrige la fecha y vuelve a buscar.'**
+  String updatesClockBehind(String today);
+
+  /// No description provided for @updatesReleases.
+  ///
+  /// In es, this message translates to:
+  /// **'Ver las versiones de Arveil'**
+  String get updatesReleases;
+
+  /// No description provided for @updatesLastSuccess.
+  ///
+  /// In es, this message translates to:
+  /// **'Última comprobación correcta: {date}'**
+  String updatesLastSuccess(String date);
+
+  /// No description provided for @updatesStalled.
+  ///
+  /// In es, this message translates to:
+  /// **'No se pueden comprobar desde el {date}'**
+  String updatesStalled(String date);
 
   /// No description provided for @updatesErrorRollback.
   ///

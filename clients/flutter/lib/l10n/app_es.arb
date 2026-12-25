@@ -54,7 +54,48 @@
   "updatesInstalling": "Confirma la actualización en Android. La app se cerrará al actualizarse.",
   "updatesCancelled": "Instalación cancelada. Puedes volver a intentarlo.",
   "updatesErrorSignature": "No se pudo verificar el anuncio de actualización. No se ha aceptado ningún paquete.",
-  "updatesErrorExpired": "El anuncio de actualización ha caducado. Comprueba la fecha del dispositivo y vuelve a buscar actualizaciones.",
+  "updatesErrorExpired": "Esta oferta ha caducado. Vuelve a buscar actualizaciones.",
+  "updatesNotRenewed": "Quien distribuye Arveil no ha renovado el anuncio de actualizaciones, que caducó el {date}.",
+  "@updatesNotRenewed": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "updatesNotRenewedDetail": "La app sigue funcionando. Puedes ver si hay una versión nueva en la página de versiones. Para este dispositivo hoy es {today}: si no es así, corrige la fecha y vuelve a buscar.",
+  "@updatesNotRenewedDetail": {
+    "placeholders": {
+      "today": {
+        "type": "String"
+      }
+    }
+  },
+  "updatesClockBehind": "La app sigue funcionando. Este dispositivo dice que hoy es {today}, antes de que se hiciera esta versión de Arveil: corrige la fecha y vuelve a buscar.",
+  "@updatesClockBehind": {
+    "placeholders": {
+      "today": {
+        "type": "String"
+      }
+    }
+  },
+  "updatesReleases": "Ver las versiones de Arveil",
+  "updatesLastSuccess": "Última comprobación correcta: {date}",
+  "@updatesLastSuccess": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "updatesStalled": "No se pueden comprobar desde el {date}",
+  "@updatesStalled": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
   "updatesErrorRollback": "El servicio devolvió un anuncio anterior o contradictorio. Se ha rechazado.",
   "updatesErrorState": "No se pudo leer o guardar el estado de seguridad del actualizador. Conserva los datos de la app y contacta con quien te la proporcionó.",
   "updatesErrorPackage": "El paquete no coincide con la actualización esperada o con la firma de esta app. No se instalará.",

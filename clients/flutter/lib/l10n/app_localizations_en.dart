@@ -172,7 +172,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updatesErrorExpired =>
-      'The update announcement has expired. Check your device’s date and check for updates again.';
+      'This offer has expired. Check for updates again.';
+
+  @override
+  String updatesNotRenewed(String date) {
+    return 'Whoever distributes Arveil has not renewed the update announcement, which expired on $date.';
+  }
+
+  @override
+  String updatesNotRenewedDetail(String today) {
+    return 'The app keeps working. You can see whether there is a new version on the releases page. For this device today is $today: if that is wrong, correct the date and check again.';
+  }
+
+  @override
+  String updatesClockBehind(String today) {
+    return 'The app keeps working. This device says that today is $today, before this version of Arveil was made: correct the date and check again.';
+  }
+
+  @override
+  String get updatesReleases => 'See Arveil\'s releases';
+
+  @override
+  String updatesLastSuccess(String date) {
+    return 'Last successful check: $date';
+  }
+
+  @override
+  String updatesStalled(String date) {
+    return 'Cannot be checked since $date';
+  }
 
   @override
   String get updatesErrorRollback =>

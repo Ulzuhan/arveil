@@ -356,7 +356,16 @@ class SettingsPage extends StatelessWidget {
                                   key: const Key('open-updates'),
                                   icon: Icons.system_update_outlined,
                                   title: l10n.updatesTitle,
-                                  attention: updates.available,
+                                  subtitle: updates.stalled
+                                      ? l10n.updatesStalled(
+                                          shortDate(
+                                            l10n,
+                                            updates.failingSince!.toLocal(),
+                                          ),
+                                        )
+                                      : null,
+                                  attention:
+                                      updates.available || updates.stalled,
                                   onTap: () => openUpdates(context, updates),
                                 ),
                               ),

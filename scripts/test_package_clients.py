@@ -155,6 +155,14 @@ class PublicationTests(unittest.TestCase):
             self.assertNotIn("ARVEIL_TEST_INVITE", env)
             self.assertNotIn("FLUTTER_XCODE_DART_DEFINES", env)
 
+    def test_the_app_knows_its_version_commit_and_commit_time(self):
+        with patch.object(package, "run", return_value="1798200000\n") as run:
+            defines = package.source_defines("0.1.0", 29, "abc")
+        self.assertEqual(run.call_args.args[0][-1], "abc")
+        self.assertEqual(defines, ["--dart-define=ARVEIL_VERSION=0.1.0+29",
+                                   "--dart-define=ARVEIL_REVISION=abc",
+                                   "--dart-define=ARVEIL_BUILD_TIME=2026-12-25T12:00:00Z"])
+
     def test_build_leaves_no_gradle_or_kotlin_daemon_behind(self):
         # A daemon started with a build's temporary SDK alias outlived it and
         # broke the next packaging run with Kotlin classpath errors.

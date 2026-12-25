@@ -60,7 +60,8 @@ After publishing, raise the number in `pubspec.yaml` with a pull request.
 `--flutter` accepts an explicit Flutter executable. `--allow-dirty` is only for
 unpublished local candidates and is recorded in their metadata. The version and commit also reach the app
 (`--dart-define`), which shows them in its diagnostic report; a local build
-without the script says "local build".
+without the script says "local build". The time of the commit reaches it as well
+and only serves to recognise a device whose date is wrong.
 
 `apksigner` needs a Java runtime. Without `JAVA_HOME`, the helper uses the JDK
 Flutter builds with (`flutter config --jdk-dir`, or Android Studio's bundled

@@ -17,6 +17,7 @@ String? displayVersion(String version) {
 abstract final class ArveilLinks {
   static final kaicorp = Uri.https('kaicorplabs.com', '/');
   static final source = Uri.https('github.com', '/Ulzuhan/arveil');
+  static final releases = Uri.https('github.com', '/Ulzuhan/arveil/releases');
   static Uri website(AppLocalizations l10n) =>
       Uri.https('arveil.kaicorplabs.com', _spanish(l10n) ? '/es/' : '/');
   static Uri privacy(AppLocalizations l10n) => Uri.https(

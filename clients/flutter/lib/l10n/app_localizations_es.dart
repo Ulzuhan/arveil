@@ -173,7 +173,35 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get updatesErrorExpired =>
-      'El anuncio de actualización ha caducado. Comprueba la fecha del dispositivo y vuelve a buscar actualizaciones.';
+      'Esta oferta ha caducado. Vuelve a buscar actualizaciones.';
+
+  @override
+  String updatesNotRenewed(String date) {
+    return 'Quien distribuye Arveil no ha renovado el anuncio de actualizaciones, que caducó el $date.';
+  }
+
+  @override
+  String updatesNotRenewedDetail(String today) {
+    return 'La app sigue funcionando. Puedes ver si hay una versión nueva en la página de versiones. Para este dispositivo hoy es $today: si no es así, corrige la fecha y vuelve a buscar.';
+  }
+
+  @override
+  String updatesClockBehind(String today) {
+    return 'La app sigue funcionando. Este dispositivo dice que hoy es $today, antes de que se hiciera esta versión de Arveil: corrige la fecha y vuelve a buscar.';
+  }
+
+  @override
+  String get updatesReleases => 'Ver las versiones de Arveil';
+
+  @override
+  String updatesLastSuccess(String date) {
+    return 'Última comprobación correcta: $date';
+  }
+
+  @override
+  String updatesStalled(String date) {
+    return 'No se pueden comprobar desde el $date';
+  }
 
   @override
   String get updatesErrorRollback =>

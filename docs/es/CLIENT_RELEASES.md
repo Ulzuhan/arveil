@@ -55,7 +55,8 @@ Después de publicar, sube el número de `pubspec.yaml` con un PR. `--flutter`
 acepta la ruta del ejecutable Flutter. `--allow-dirty` es solo para candidatos
 locales sin publicar y queda registrado en sus metadatos. La versión y el commit también llegan a la app
 (`--dart-define`), que los muestra en su informe de diagnóstico; una
-compilación local sin el script dice «local build».
+compilación local sin el script dice «local build». También le llega la hora del
+commit, que solo sirve para reconocer un dispositivo con la fecha equivocada.
 
 `apksigner` necesita un entorno Java. Sin `JAVA_HOME`, el asistente usa el JDK
 con el que compila Flutter (`flutter config --jdk-dir` o el JDK incluido en
