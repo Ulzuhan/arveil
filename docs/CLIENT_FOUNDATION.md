@@ -79,7 +79,10 @@ administration wait is not implemented.
 
 Kit export uses a native save dialog for ciphertext only. The separate secret
 appears only after a successful save, disappears on leaving/backgrounding the
-screen, and is never saved by Arveil. Explicit deferral displays the recovery
+screen, and is never saved by Arveil. Once it was shown and the app loses focus,
+the screen keeps asking whether it was saved, since saving it means switching
+apps; that question exists only after the file is written and does not outlive
+the screen. Explicit deferral displays the recovery
 risk. Restore requires an empty profile, the kit, its key and the original
 relay bootstrap; the user confirms revocation and loss of previous history.
 Use the latest kit, exporting again after changing devices. Old kits can be
@@ -306,7 +309,9 @@ Source `0.1.0+9` adds **Historial cifrado** to the profile. CLI and GUI share
 bounded read-only page and explicit attachment export. The archive is an age
 file with a fresh, separate secret. It contains neither identity/device private
 keys nor active MLS state. The UI reveals the secret only after a successful
-save and hides it on leaving/backgrounding, without copying it to the clipboard.
+save and hides it on leaving/backgrounding. It reaches the clipboard only through
+**Copiar clave**, marked as sensitive on Android (`EXTRA_IS_SENSITIVE`) and as
+concealed and for this computer only on the Mac.
 
 Exports include live and previously imported history. Available managed files
 are authenticated before inclusion. Pending/cancelled/expired attachments and

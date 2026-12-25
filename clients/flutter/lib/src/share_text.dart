@@ -11,3 +11,16 @@ Future<bool> shareText(String text) async {
     return false;
   }
 }
+
+/// Copy a key on the person's request, marked so that the system neither
+/// previews it nor keeps it in a clipboard history where it can avoid it.
+Future<void> copySecret(String secret) async {
+  try {
+    if (await _share.invokeMethod<bool>('secret', {'text': secret}) ?? false) {
+      return;
+    }
+  } catch (_) {
+    // A platform without the channel still copies.
+  }
+  await Clipboard.setData(ClipboardData(text: secret));
+}

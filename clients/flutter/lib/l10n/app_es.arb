@@ -220,7 +220,25 @@
   "kitExplanation": "El kit recupera tu identidad, no el historial ni el estado de los grupos. Guarda el archivo cifrado y su clave por separado; juntos permiten tomar el control de la identidad.",
   "kitRevealSavedKey": "Mostrar clave del kit guardado",
   "kitSavedKeyNow": "Archivo guardado. Guarda ahora esta clave por separado, por ejemplo en tu gestor de contraseñas. Arveil no la conserva.",
-  "kitKeyDisappears": "La clave desaparece al salir de esta pantalla o cambiar de aplicación. Si la pierdes, crea un kit nuevo.",
+  "kitKeyDisappears": "La clave desaparece al salir de esta pantalla o cambiar de aplicación. Si solo cambias de aplicación, al volver podrás confirmar que la guardaste. Si la pierdes, crea un kit nuevo.",
+  "kitKeyHidden": "La clave ya no se muestra. ¿La guardaste?",
+  "kitKeyHiddenYes": "Sí, la guardé",
+  "kitKeyHiddenNo": "No: crear otro kit",
+  "kitLatestPair": "Solo sirven juntos el último archivo y su clave.",
+  "kitFileSaved": "Guardado a las {time}. Nombre propuesto: {name}; si ya existía, el sistema pudo añadirle un número.",
+  "@kitFileSaved": {
+    "description": "{name} is the proposed file name; {time} a time of day such as 16:05.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "secretCopy": "Copiar clave",
+  "secretCopied": "Clave copiada",
   "kitKeySavedConfirm": "He guardado la clave por separado",
   "kitSavedByConfirmation": "Kit y clave guardados según tu confirmación. Exporta uno nuevo después de cambiar tus dispositivos.",
   "kitDeferredWarning": "Kit pospuesto: perder el dispositivo administrador sin un kit puede impedir recuperar tu identidad.",

@@ -116,6 +116,7 @@ void main() {
       await press(t, find.byKey(const Key('export-archive')));
       expect(files.saved, [1, 2]);
       expect(find.text('fixture-secret'), findsOneWidget);
+      expect(find.text('Copiar clave'), findsOneWidget);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await t.pump();
       expect(find.text('fixture-secret'), findsNothing);

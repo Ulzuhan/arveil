@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show PlatformInt64;
 import '../l10n/l10n.dart';
+import 'copy_secret_button.dart';
 import 'design/design.dart';
 import 'diagnostics.dart' show FailureLog;
 import 'archive_files.dart';
@@ -195,6 +196,8 @@ class _ArchivesPageState extends State<ArchivesPage>
                     secret,
                     key: const Key('archive-export-secret'),
                   ),
+                  const SizedBox(height: 8),
+                  CopySecretButton(secret: secret),
                   TextButton(
                     onPressed: () => setState(_secret.clear),
                     child: Text(context.l10n.archiveKeySaved),

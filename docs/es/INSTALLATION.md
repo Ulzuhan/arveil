@@ -378,6 +378,15 @@ guardado**. Si el guardado termina en segundo plano, mostrar la clave requiere
 esta acción explícita al volver. Una vez de vuelta, cambiar de app descarta la clave
 pendiente; exporta otra copia si hace falta. Arveil no guarda ninguna de ellas.
 
+**Copiar clave** copia cualquiera de las dos para un gestor de contraseñas. La
+copia se marca como sensible: Android 13 y posteriores la ocultan en la vista
+previa, y en un Mac no se comparte con tus otros dispositivos. Al cambiar de app,
+la clave del kit deja de mostrarse, pero la pantalla pregunta **¿La guardaste?**
+junto a la hora y el nombre propuesto del archivo: **Sí, la guardé** anota el kit
+como guardado y **No: crear otro kit** hace uno nuevo. Solo sirven juntos el
+último archivo y su clave. Salir de la pantalla o cerrar Arveil termina esa
+pregunta, y el recordatorio de guardar el kit sigue.
+
 ## Si algo falla (código posterior a `0.1.0+11`)
 
 Abre **Ajustes → Diagnóstico**. Muestra un informe breve (versión, commit,

@@ -585,7 +585,31 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get kitKeyDisappears =>
-      'La clave desaparece al salir de esta pantalla o cambiar de aplicación. Si la pierdes, crea un kit nuevo.';
+      'La clave desaparece al salir de esta pantalla o cambiar de aplicación. Si solo cambias de aplicación, al volver podrás confirmar que la guardaste. Si la pierdes, crea un kit nuevo.';
+
+  @override
+  String get kitKeyHidden => 'La clave ya no se muestra. ¿La guardaste?';
+
+  @override
+  String get kitKeyHiddenYes => 'Sí, la guardé';
+
+  @override
+  String get kitKeyHiddenNo => 'No: crear otro kit';
+
+  @override
+  String get kitLatestPair =>
+      'Solo sirven juntos el último archivo y su clave.';
+
+  @override
+  String kitFileSaved(String name, String time) {
+    return 'Guardado a las $time. Nombre propuesto: $name; si ya existía, el sistema pudo añadirle un número.';
+  }
+
+  @override
+  String get secretCopy => 'Copiar clave';
+
+  @override
+  String get secretCopied => 'Clave copiada';
 
   @override
   String get kitKeySavedConfirm => 'He guardado la clave por separado';

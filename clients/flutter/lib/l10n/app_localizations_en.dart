@@ -582,7 +582,30 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get kitKeyDisappears =>
-      'The key disappears when you leave this screen or switch apps. If you lose it, create a new kit.';
+      'The key disappears when you leave this screen or switch apps. If you only switch apps, you can confirm that you saved it when you return. If you lose it, create a new kit.';
+
+  @override
+  String get kitKeyHidden => 'The key is no longer shown. Did you save it?';
+
+  @override
+  String get kitKeyHiddenYes => 'Yes, I saved it';
+
+  @override
+  String get kitKeyHiddenNo => 'No: create another kit';
+
+  @override
+  String get kitLatestPair => 'Only the latest file and its key work together.';
+
+  @override
+  String kitFileSaved(String name, String time) {
+    return 'Saved at $time. Proposed name: $name; if it already existed, the system may have added a number.';
+  }
+
+  @override
+  String get secretCopy => 'Copy key';
+
+  @override
+  String get secretCopied => 'Key copied';
 
   @override
   String get kitKeySavedConfirm => 'I have saved the key separately';

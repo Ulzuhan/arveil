@@ -6,15 +6,18 @@ import '../l10n/l10n.dart';
 import 'profile_session.dart';
 
 /// Only the encrypted kit crosses a native file dialog. Its secret is shown
-/// separately and never included in file names, clipboard writes or logs.
+/// separately and never included in file names or logs.
 class KitFiles {
   const KitFiles();
   static const maximumBytes = 4 * 1024 * 1024;
 
+  /// The name the dialog proposes; the person may choose another.
+  static const fileName = 'arveil-identity.age';
+
   Future<bool> save(List<int> encrypted) async =>
       await FilePicker.saveFile(
         dialogTitle: currentStrings.dialogSaveKit,
-        fileName: 'arveil-identity.age',
+        fileName: fileName,
         bytes: Uint8List.fromList(encrypted),
       ) !=
       null;

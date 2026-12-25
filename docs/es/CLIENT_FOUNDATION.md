@@ -96,8 +96,10 @@ nuevo; todavía no dispone de cancelación.
 
 La exportación guarda solo el archivo cifrado mediante el diálogo del sistema.
 Su clave separada aparece únicamente tras guardar, desaparece al salir o pasar
-a segundo plano y Arveil no la conserva. Posponer el kit muestra el riesgo de
-pérdida de identidad. Restaurar exige perfil vacío, kit, clave y bootstrap del
+a segundo plano y Arveil no la conserva. Si se mostró y se pierde el foco, la
+pantalla sigue preguntando si se guardó, porque guardarla exige cambiar de app;
+esa pregunta solo existe tras escribir el archivo y no sobrevive a la pantalla.
+Posponer el kit muestra el riesgo de pérdida de identidad. Restaurar exige perfil vacío, kit, clave y bootstrap del
 relay original, con confirmación de revocación y ausencia del historial anterior.
 Usa el kit más reciente y expórtalo de nuevo tras cambiar dispositivos. Un kit
 antiguo puede rechazarse si el relay conoce un manifiesto posterior. Recuperar
@@ -336,8 +338,9 @@ El código `0.1.0+9` añade **Historial cifrado** al perfil. CLI y GUI comparten
 acotadas de solo lectura y la exportación explícita de adjuntos. Cada archivo
 age tiene una clave nueva e independiente. No contiene claves privadas de
 identidad/dispositivo ni estado MLS activo. La pantalla muestra la clave tras
-guardar el archivo y la oculta al salir o pasar a segundo plano, sin copiarla
-automáticamente al portapapeles.
+guardar el archivo y la oculta al salir o pasar a segundo plano. Solo la copia
+al portapapeles si se pulsa **Copiar clave**, marcada como sensible en Android
+(`EXTRA_IS_SENSITIVE`) y como oculta y solo de este equipo en el Mac.
 
 Se exportan registros activos e importados. Se comprueba la autenticidad de los
 adjuntos gestionados disponibles antes de incluirlos. Los pendientes, cancelados,

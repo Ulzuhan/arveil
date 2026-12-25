@@ -1037,8 +1037,50 @@ abstract class AppLocalizations {
   /// No description provided for @kitKeyDisappears.
   ///
   /// In es, this message translates to:
-  /// **'La clave desaparece al salir de esta pantalla o cambiar de aplicación. Si la pierdes, crea un kit nuevo.'**
+  /// **'La clave desaparece al salir de esta pantalla o cambiar de aplicación. Si solo cambias de aplicación, al volver podrás confirmar que la guardaste. Si la pierdes, crea un kit nuevo.'**
   String get kitKeyDisappears;
+
+  /// No description provided for @kitKeyHidden.
+  ///
+  /// In es, this message translates to:
+  /// **'La clave ya no se muestra. ¿La guardaste?'**
+  String get kitKeyHidden;
+
+  /// No description provided for @kitKeyHiddenYes.
+  ///
+  /// In es, this message translates to:
+  /// **'Sí, la guardé'**
+  String get kitKeyHiddenYes;
+
+  /// No description provided for @kitKeyHiddenNo.
+  ///
+  /// In es, this message translates to:
+  /// **'No: crear otro kit'**
+  String get kitKeyHiddenNo;
+
+  /// No description provided for @kitLatestPair.
+  ///
+  /// In es, this message translates to:
+  /// **'Solo sirven juntos el último archivo y su clave.'**
+  String get kitLatestPair;
+
+  /// {name} is the proposed file name; {time} a time of day such as 16:05.
+  ///
+  /// In es, this message translates to:
+  /// **'Guardado a las {time}. Nombre propuesto: {name}; si ya existía, el sistema pudo añadirle un número.'**
+  String kitFileSaved(String name, String time);
+
+  /// No description provided for @secretCopy.
+  ///
+  /// In es, this message translates to:
+  /// **'Copiar clave'**
+  String get secretCopy;
+
+  /// No description provided for @secretCopied.
+  ///
+  /// In es, this message translates to:
+  /// **'Clave copiada'**
+  String get secretCopied;
 
   /// No description provided for @kitKeySavedConfirm.
   ///
