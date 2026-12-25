@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
+import 'profile_session.dart' show failureText;
 import 'rust/api/profile.dart';
 
 /// Asks what to call [identityId] and saves it as a local name in this
@@ -62,11 +63,11 @@ class _NameDialogState extends State<_NameDialog> {
         name: _name.text,
       );
       if (mounted) Navigator.pop(context, true);
-    } catch (_) {
+    } catch (failure) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = context.l10n.nameSaveFailed;
+          _error = failureText(failure, context.l10n.nameSaveFailed);
         });
       }
     }

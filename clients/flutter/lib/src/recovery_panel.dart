@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
-import 'kit_files.dart';
+import 'copy_secret_button.dart';
 import 'export_secret.dart';
+import 'kit_files.dart';
 import 'profile_session.dart';
 
 class RecoveryPanel extends StatefulWidget {
@@ -75,6 +76,16 @@ class _RecoveryPanelState extends State<RecoveryPanel>
     }
   }
 
+  /// The person says that the key of the last saved file is kept.
+  Future<void> _confirmSaved() async {
+    if (await session.confirmKitSaved() && mounted) {
+      setState(() {
+        _exportedSecret.clear();
+        _saved = true;
+      });
+    }
+  }
+
   Future<void> _pick() async {
     setState(() => _picking = true);
     try {
@@ -137,18 +148,35 @@ class _RecoveryPanelState extends State<RecoveryPanel>
         const SizedBox(height: 12),
         SelectableText(secret, key: const Key('kit-export-secret')),
         const SizedBox(height: 12),
+        CopySecretButton(secret: secret),
+        const SizedBox(height: 12),
+        _savedFile(context),
+        const SizedBox(height: 12),
         Text(context.l10n.kitKeyDisappears),
         const SizedBox(height: 12),
         FilledButton(
-          onPressed: () {
-            setState(() {
-              _exportedSecret.clear();
-              _saved = true;
-            });
-            session.confirmKitSaved();
-          },
+          onPressed: session.busy ? null : _confirmSaved,
           child: Text(context.l10n.kitKeySavedConfirm),
         ),
+      ] else if (_exportedSecret.unanswered) ...[
+        Text(
+          context.l10n.kitKeyHidden,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 12),
+        _savedFile(context),
+        const SizedBox(height: 12),
+        FilledButton(
+          onPressed: session.busy ? null : _confirmSaved,
+          child: Text(context.l10n.kitKeyHiddenYes),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          onPressed: session.busy ? null : _save,
+          child: Text(context.l10n.kitKeyHiddenNo),
+        ),
+        const SizedBox(height: 12),
+        Text(context.l10n.kitLatestPair),
       ] else ...[
         if (_saved) Text(context.l10n.kitSavedByConfirmation),
         if (_deferred)
@@ -171,6 +199,15 @@ class _RecoveryPanelState extends State<RecoveryPanel>
           ),
       ],
     ],
+  );
+
+  /// The time tells this file from the ones of earlier attempts. Its name is
+  /// only the proposed one: the dialog does not say how the file was called.
+  Widget _savedFile(BuildContext context) => Text(
+    context.l10n.kitFileSaved(
+      KitFiles.fileName,
+      clockTime(_exportedSecret.savedAt!),
+    ),
   );
 
   Widget _import(BuildContext context) => Column(

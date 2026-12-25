@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import 'conversation_controller.dart';
+import 'conversation_text.dart';
 import 'design/design.dart';
 import 'rust/api/profile.dart';
 
@@ -57,7 +58,7 @@ class RequestsSection extends StatelessWidget {
                           request.name != null
                               ? l10n.requestFromNamed(request.name!)
                               : l10n.requestFromUnnamed(
-                                  (request.from ?? row.groupId).substring(0, 8),
+                                  shortId(request.from ?? row.groupId, 8),
                                 ),
                         ),
                         subtitle: Text(_card(context, request)),

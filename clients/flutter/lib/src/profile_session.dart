@@ -445,6 +445,16 @@ Future<String?> describeDevice() async {
   return null;
 }
 
+/// The text for a failed operation: [otherwise], unless the device has no
+/// space left, which explains itself and says what to do.
+String failureText(Object failure, String otherwise) => switch (failure) {
+  CommandError_NoSpace() ||
+  FileSystemException(
+    osError: OSError(errorCode: 28),
+  ) => currentStrings.errorNoSpace,
+  _ => otherwise,
+};
+
 // Public-facing messages never interpolate paths, tokens, SQL or remote text.
 String describeFailure(Object failure) {
   final s = currentStrings;
@@ -456,6 +466,9 @@ String describeFailure(Object failure) {
     ProfileError_Closing() => s.errorProfileClosing,
     ProfileError_TooNew() => s.errorProfileTooNew,
     ProfileError_Unusable() => s.errorProfileUnusable,
+    // ENOSPC has this number on every system the app runs on.
+    CommandError_NoSpace() ||
+    FileSystemException(osError: OSError(errorCode: 28)) => s.errorNoSpace,
     ProfileError_Io() || FileSystemException() => s.errorProfileIo,
     PlatformException() => s.errorSecureStoragePrepare,
     CommandError_Transport() => s.errorTransport,

@@ -24,7 +24,7 @@ CLI → `arveil-app` → `arveil-core`; Flutter calls the same application layer
 | Operation exclusion | Sync, network KeyPackage checks and replenishment share one exclusion per profile; `BeginPairing`/`CompleteLink`/`ConfirmPairing` share exclusion, pairing waits/approvals are serialized, and enrollment/recovery share another exclusion. Local queries can progress during network waits. |
 | Transactions | [SharedConn](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-core/src/storage.rs) holds a reentrant mutex throughout transactions, allowing MLS storage callbacks. `Client.conn` is private. |
 | Transport | [Carrier](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/carrier.rs) bounds connection, handshake, requests and close. Request timeout discards websocket/Noise and requires reconnection. |
-| Resumable downloads | Transport failure retains `file-pending` and `.part` for subsequent sync; it is not treated as permanent unavailability. |
+| Resumable downloads | Transport failure retains `file-pending` and `.part` for subsequent sync; it is not treated as permanent unavailability. A file that this device cannot write, for lack of space for example, stays pending too, and the messages of that sync are acknowledged all the same. |
 | Reusable onboarding | [Onboarding](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/onboarding.rs) owns identity, enrollment, grants and pairing; [CLI link](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-cli/src/link.rs) presents results. |
 | Explicit/resumable pairing | Sessions identify start/wait/approve/query/confirm/cancel. Code/expiry are checked before finalization; cancellation after commitment returns `AlreadyCommitted`. Direct grants and confirmation share persisted `Committing`→`Complete` phases with retry-grant identity checks. |
 | Cross-process exclusion | `ProfileGuard`/`Application` acquire an OS lock on `.arveil-profile.lock` after canonicalization. CLI also protects legacy commands. Another process receives `ProfileInUse`; unlocking does not delete the file. |
@@ -79,7 +79,10 @@ administration wait is not implemented.
 
 Kit export uses a native save dialog for ciphertext only. The separate secret
 appears only after a successful save, disappears on leaving/backgrounding the
-screen, and is never saved by Arveil. Explicit deferral displays the recovery
+screen, and is never saved by Arveil. Once it was shown and the app loses focus,
+the screen keeps asking whether it was saved, since saving it means switching
+apps; that question exists only after the file is written and does not outlive
+the screen. Explicit deferral displays the recovery
 risk. Restore requires an empty profile, the kit, its key and the original
 relay bootstrap; the user confirms revocation and loss of previous history.
 Use the latest kit, exporting again after changing devices. Old kits can be
@@ -306,7 +309,9 @@ Source `0.1.0+9` adds **Historial cifrado** to the profile. CLI and GUI share
 bounded read-only page and explicit attachment export. The archive is an age
 file with a fresh, separate secret. It contains neither identity/device private
 keys nor active MLS state. The UI reveals the secret only after a successful
-save and hides it on leaving/backgrounding, without copying it to the clipboard.
+save and hides it on leaving/backgrounding. It reaches the clipboard only through
+**Copiar clave**, marked as sensitive on Android (`EXTRA_IS_SENSITIVE`) and as
+concealed and for this computer only on the Mac.
 
 Exports include live and previously imported history. Available managed files
 are authenticated before inclusion. Pending/cancelled/expired attachments and
@@ -359,7 +364,12 @@ lacked the column.
 - A profile with a newer version is refused before the connection writes
   anything, including the journal-mode pragma. The application reports
   `ProfileTooNew`; the GUI asks for an app update and states that the profile
-  was not changed. A wrong key is still reported as before.
+  was not changed.
+- `Unusable` means that the file was read and this key does not open it, or that
+  its tables are not a profile's. A file that cannot be read or written (no
+  space or permission, a disk error, another program holding it) is
+  `Unreadable` instead, and the GUI asks to check the device's space and
+  permissions without mentioning the key.
 - Builds up to `0.1.0+11` do not read the version. Version 1 changes no existing
   table beyond that repair, so they still open an adopted profile, but a later
   migration may not stay compatible with them. Do not install an older app over
@@ -519,9 +529,11 @@ Evidence:
     numbers otherwise. `chat history` in the CLI prints notices on one line.
 - **Sync status.** The conversation controller keeps a presentation-only
   projection: never synced, syncing, synced (with the time of the last
-  success), offline or refused. Only a typed transport error counts as
-  offline; any other failure comes from a server that answered. The screen
-  shows one line about the last successful sync and never claims delivery.
+  success), offline, refused or not saved. Only a typed transport error counts
+  as offline. A failure of storage, of files or of space (`NoSpace`) is this
+  device's and is shown as such; any other failure comes from a server that
+  answered. The screen shows one line about the last successful sync and never
+  claims delivery.
 
 Evidence:
 

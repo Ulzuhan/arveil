@@ -168,21 +168,19 @@ pub(super) fn prepare(config: &ProfileConfig) -> Result<(), CliError> {
             } else {
                 None
             };
-            s.client
-                .unit_of_work(|| {
-                    group
-                        .write_to_storage()
-                        .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    let mut missing = 0;
-                    for bytes in event.iter().chain(removal.iter()) {
-                        missing +=
-                            enqueue_for_all(&s, &conv.peers, Some(&r.notification_id), bytes)?
-                                .no_route;
-                    }
-                    s.client
-                        .revocation_group_record(&r.device_id, &conv.group_id, missing)
-                })
-                .map_err(storage_error("revoke unit"))?;
+            s.client.unit_of_work(|| {
+                group
+                    .write_to_storage()
+                    .map_err(storage_error("mls persist"))?;
+                let mut missing = 0;
+                for bytes in event.iter().chain(removal.iter()) {
+                    missing +=
+                        enqueue_for_all(&s, &conv.peers, Some(&r.notification_id), bytes)?.no_route;
+                }
+                s.client
+                    .revocation_group_record(&r.device_id, &conv.group_id, missing)
+                    .map_err(storage_error("revocation journal"))
+            })?;
             record_change(StateChange::ConversationManifestSent {
                 group_id: conv.group_id,
                 removal: if remove {

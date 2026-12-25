@@ -101,16 +101,13 @@ fn suite() -> Hpke<HpkeRustCrypto> {
     )
 }
 
-/// Bucket the encoded inner payload will be padded to.
-pub fn bucket_for(encoded_len: usize) -> Result<usize, EnvelopeError> {
-    BUCKETS
-        .iter()
-        .copied()
-        .find(|b| *b >= encoded_len)
-        .ok_or(EnvelopeError::TooLarge(encoded_len))
-}
-
-/// Encode `kind`/`payload` padded to a bucket boundary.
+/// Encode `kind`/`payload` padded to the smallest bucket it can fill exactly.
+///
+/// The CBOR header of the padding grows with its length, so a few gaps have
+/// no padding that fills them: 25 bytes, for example, are one too many for a
+/// one-byte header and one too few for a two-byte one. Those payloads take
+/// the next bucket, or are too large if there is none. The receiver never
+/// checks which bucket was used.
 pub fn pad(kind: u8, payload: &[u8]) -> Result<Vec<u8>, EnvelopeError> {
     let mut inner = InnerPayload {
         version: VERSION,
@@ -118,30 +115,37 @@ pub fn pad(kind: u8, payload: &[u8]) -> Result<Vec<u8>, EnvelopeError> {
         payload: payload.to_vec(),
         padding: Vec::new(),
     };
-    let base = canonical(&inner).map_err(|e| EnvelopeError::Encode(e.to_string()))?;
-    let target = bucket_for(base.len())?;
-    // The CBOR length prefix of `padding` grows with its size; converge.
-    let mut pad_len = target - base.len();
-    for _ in 0..4 {
-        inner.padding = vec![0u8; pad_len.saturating_sub(inner_padding_overhead(pad_len))];
-        let encoded = canonical(&inner).map_err(|e| EnvelopeError::Encode(e.to_string()))?;
-        if encoded.len() == target {
-            return Ok(encoded);
-        }
-        pad_len = pad_len + target - encoded.len();
+    let base = canonical(&inner)
+        .map_err(|e| EnvelopeError::Encode(e.to_string()))?
+        .len();
+    let (bucket, padding) = BUCKETS
+        .iter()
+        .filter(|bucket| **bucket >= base)
+        // The base already counts the one-byte header of an empty padding.
+        .find_map(|bucket| Some((*bucket, padding_of(bucket - base + 1)?)))
+        .ok_or(EnvelopeError::TooLarge(base))?;
+    inner.padding = vec![0u8; padding];
+    let encoded = canonical(&inner).map_err(|e| EnvelopeError::Encode(e.to_string()))?;
+    if encoded.len() != bucket {
+        return Err(EnvelopeError::Encode("padding missed its bucket".into()));
     }
-    Err(EnvelopeError::Encode("padding did not converge".into()))
+    Ok(encoded)
 }
 
-/// Extra bytes the CBOR byte-string header takes over the 1-byte header of
-/// an empty padding.
-fn inner_padding_overhead(len: usize) -> usize {
-    match len {
-        0..=23 => 0,
-        24..=255 => 1,
-        256..=65_535 => 2,
-        _ => 4,
-    }
+/// The byte string whose CBOR encoding, header included, takes exactly
+/// `encoded` bytes, if there is one.
+fn padding_of(encoded: usize) -> Option<usize> {
+    [
+        (1, 0..=23),
+        (2, 24..=255),
+        (3, 256..=65_535),
+        (5, 65_536..=usize::MAX),
+    ]
+    .into_iter()
+    .find_map(|(header, lengths)| {
+        let len = encoded.checked_sub(header)?;
+        lengths.contains(&len).then_some(len)
+    })
 }
 
 /// Seal `payload` for `recipient_public` (32-byte X25519) under `ctx`.
@@ -234,6 +238,65 @@ mod tests {
             assert_eq!(inner.payload.len(), len);
         }
         assert!(pad(KIND_MLS, &vec![0u8; 300_000]).is_err());
+    }
+
+    /// Every length has an envelope, also the ones whose exact padding does
+    /// not exist, and always the smallest bucket that can hold it.
+    #[test]
+    fn every_length_up_to_the_limit_fills_a_bucket() {
+        let around = |limit: usize| limit - 320..=limit;
+        let (mut moved, mut refused) = (Vec::new(), Vec::new());
+        for len in (0..=17_000)
+            .chain(around(65_536))
+            .chain(around(196_700))
+            .chain(around(262_144))
+        {
+            let base = canonical(&InnerPayload {
+                version: VERSION,
+                kind: KIND_MLS,
+                payload: vec![7u8; len],
+                padding: Vec::new(),
+            })
+            .unwrap()
+            .len();
+            let fits = BUCKETS.iter().position(|bucket| *bucket >= base);
+            match pad(KIND_MLS, &vec![7u8; len]) {
+                Ok(encoded) => {
+                    let used = BUCKETS.iter().position(|b| *b == encoded.len());
+                    let used = used.unwrap_or_else(|| panic!("{len} bytes fill no bucket"));
+                    if Some(used) != fits {
+                        assert_eq!(Some(used - 1), fits, "{len} bytes skipped a bucket");
+                        moved.push(len);
+                    }
+                    let inner: InnerPayload = ciborium::from_reader(encoded.as_slice()).unwrap();
+                    assert_eq!(inner.payload, vec![7u8; len]);
+                }
+                Err(EnvelopeError::TooLarge(_)) => refused.push(len),
+                Err(other) => panic!("{len} bytes: {other}"),
+            }
+        }
+        // The only lengths that cost a larger envelope, and the only ones
+        // without any: four inside the last bucket and those that exceed it.
+        assert_eq!(
+            moved,
+            [197, 731, 964, 3803, 4036, 16_091, 16_324, 65_243, 65_476]
+        );
+        assert_eq!(refused[..4], [196_567, 196_568, 261_849, 262_082]);
+        assert_eq!(
+            refused[4..],
+            (262_107..=262_144).collect::<Vec<usize>>()[..]
+        );
+    }
+
+    #[test]
+    fn a_payload_without_exact_padding_is_sealed_and_opened() {
+        let kp = StaticKeypair::generate().unwrap();
+        let ctx = EnvelopeContext::new(b"realm", b"mailbox", b"delivery");
+        let payload = vec![9u8; 964];
+        let sealed = seal(&kp.public, &ctx, KIND_MLS, &payload).unwrap();
+        // AES-GCM adds its 16-byte tag.
+        assert_eq!(sealed.ciphertext.len(), 4096 + 16);
+        assert_eq!(open(&kp.private, &ctx, &sealed).unwrap().payload, payload);
     }
 
     #[test]

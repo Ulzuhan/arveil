@@ -26,8 +26,11 @@ const maxPackageBytes = 512 * 1024 * 1024;
 /// 'signature' for a bad signature, 'channel' for a feed of another channel,
 /// 'format' for anything unreadable or out of range, and so on.
 class UpdateFailure implements Exception {
-  const UpdateFailure(this.code);
+  const UpdateFailure(this.code, {this.expires});
   final String code;
+
+  /// For 'expired': the date signed in the announcement.
+  final DateTime? expires;
 }
 
 Uri updateUri(Object? value) {
@@ -238,10 +241,14 @@ class UpdateManifest {
     required int lastSequence,
     required String? lastDigest,
   }) {
-    if (!expires.isAfter(now.toUtc())) throw const UpdateFailure('expired');
+    // First, since an older announcement served again is past its date too,
+    // and says nothing about the one that replaced it.
     if (sequence < lastSequence ||
         (sequence == lastSequence && digest != lastDigest)) {
       throw const UpdateFailure('rollback');
+    }
+    if (!expires.isAfter(now.toUtc())) {
+      throw UpdateFailure('expired', expires: expires);
     }
   }
 

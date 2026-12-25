@@ -31,6 +31,9 @@ pub enum FailureKind {
     Quota,
     Domain,
     FileSystem,
+    /// The device has no room left. Whatever was being saved was not, and
+    /// freeing space is the remedy.
+    NoSpace,
     Internal,
 }
 
@@ -38,6 +41,7 @@ pub enum FailureKind {
 pub enum CliError {
     Transport(String),
     Storage(String),
+    NoSpace(String),
     Protocol(String),
     Relay { code: u16, message: String },
     Domain(String),
@@ -51,11 +55,44 @@ pub fn CliError(message: String) -> CliError {
     CliError::Internal(message)
 }
 
+/// The first cause of `error` that is a `T`.
+fn cause<'a, T: std::error::Error + 'static>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a T> {
+    std::iter::successors(Some(error), |error| error.source())
+        .find_map(|error| error.downcast_ref())
+}
+
+fn no_space(error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    cause::<rusqlite::Error>(error)
+        .is_some_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull))
+        || cause::<std::io::Error>(error)
+            .is_some_and(|e| matches!(e.kind(), StorageFull | QuotaExceeded))
+        || matches!(cause(error), Some(CliError::NoSpace(_)))
+}
+
 impl CliError {
+    /// `other`, unless the cause is a device without room, wherever it was
+    /// met: the store of MLS state reports it as a failure of MLS.
+    pub(crate) fn local(
+        other: fn(String) -> Self,
+        context: &str,
+        error: &(dyn std::error::Error + 'static),
+    ) -> Self {
+        let message = format!("{context}: {error}");
+        if no_space(error) {
+            Self::NoSpace(message)
+        } else {
+            other(message)
+        }
+    }
+
     pub fn kind(&self) -> FailureKind {
         match self {
             Self::Transport(_) => FailureKind::Transport,
             Self::Storage(_) => FailureKind::Storage,
+            Self::NoSpace(_) => FailureKind::NoSpace,
             Self::Protocol(_) => FailureKind::Protocol,
             Self::Relay {
                 code: 401 | 403 | 410,
@@ -74,6 +111,7 @@ impl CliError {
         match self {
             Self::Transport(message)
             | Self::Storage(message)
+            | Self::NoSpace(message)
             | Self::Protocol(message)
             | Self::Domain(message)
             | Self::FileSystem(message)
@@ -104,7 +142,7 @@ impl std::error::Error for CliError {}
 
 impl From<rusqlite::Error> for CliError {
     fn from(e: rusqlite::Error) -> Self {
-        CliError::Storage(format!("sqlite: {e}"))
+        CliError::local(CliError::Storage, "sqlite", &e)
     }
 }
 
@@ -120,8 +158,8 @@ fn domain<E: fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
     move |error| CliError::Domain(format!("{context}: {error}"))
 }
 
-fn filesystem<E: fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
-    move |error| CliError::FileSystem(format!("{context}: {error}"))
+fn filesystem(context: &str) -> impl FnOnce(std::io::Error) -> CliError + '_ {
+    move |error| CliError::local(CliError::FileSystem, context, &error)
 }
 
 impl Bootstrap {
@@ -475,6 +513,22 @@ pub fn block_on<F: std::future::Future>(f: F) -> Result<F::Output, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_without_room_is_its_own_kind_and_other_failures_keep_theirs() {
+        use std::io::{Error, ErrorKind};
+        let kind = |io: ErrorKind| filesystem("file")(Error::from(io)).kind();
+        assert_eq!(kind(ErrorKind::StorageFull), FailureKind::NoSpace);
+        assert_eq!(kind(ErrorKind::QuotaExceeded), FailureKind::NoSpace);
+        assert_eq!(kind(ErrorKind::PermissionDenied), FailureKind::FileSystem);
+        // Naming where it happened again does not hide it.
+        let again = CliError::local(
+            CliError::Storage,
+            "unit",
+            &CliError::NoSpace("sqlite: full".into()),
+        );
+        assert_eq!(again.kind(), FailureKind::NoSpace);
+    }
 
     #[test]
     fn a_relay_limit_is_its_own_kind_by_code_not_by_text() {

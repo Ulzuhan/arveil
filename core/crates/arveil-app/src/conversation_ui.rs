@@ -37,14 +37,8 @@ pub(super) fn checked_routes(values: &[String]) -> Result<Vec<Route>, CliError> 
                 return Err(CliError::Domain("route is too long".into()));
             }
             let route = parse_route(value)?;
-            if route.device_id.len() != 16
-                || route.credential_hash.len() != 32
-                || route.mailbox_id.len() != 16
-                || route.write_capability.len() != 32
-                || route.hpke_public.len() != 32
-                || !devices.insert(route.device_id.clone())
-            {
-                return Err(CliError::Domain("invalid or repeated device route".into()));
+            if !devices.insert(route.device_id.clone()) {
+                return Err(CliError::Domain("repeated device route".into()));
             }
             Ok(route)
         })

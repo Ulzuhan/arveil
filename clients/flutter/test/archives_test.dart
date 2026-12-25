@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:arveil/src/archive_files.dart';
 import 'package:arveil/src/archives_page.dart';
+import 'package:arveil/src/diagnostics.dart';
 import 'package:arveil/src/rust/api/profile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
@@ -13,6 +15,7 @@ class ArchiveProfile extends ChatProfile {
   int exports = 0;
   int imports = 0;
   bool fail = false;
+  Object? failure;
   @override
   Future<ArchiveView> exportArchive() async {
     exports++;
@@ -32,6 +35,7 @@ class ArchiveProfile extends ChatProfile {
     required String secret,
   }) async {
     imports++;
+    if (failure case final failure?) throw failure;
     if (fail) throw StateError('PRIVATE_HOST_PATH');
     return const ArchiveReceiptView(imported: 1, duplicates: 0);
   }
@@ -61,8 +65,10 @@ class MemoryArchives extends ArchiveFiles {
   bool cancelled = false;
   Completer<bool>? saving;
   Uint8List? saved;
+  Object? failure;
   @override
   Future<bool> save(Uint8List encrypted) async {
+    if (failure case final failure?) throw failure;
     if (cancelled) return false;
     saved = encrypted;
     return saving == null ? true : await saving!.future;
@@ -110,12 +116,35 @@ void main() {
       await press(t, find.byKey(const Key('export-archive')));
       expect(files.saved, [1, 2]);
       expect(find.text('fixture-secret'), findsOneWidget);
+      expect(find.text('Copiar clave'), findsOneWidget);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await t.pump();
       expect(find.text('fixture-secret'), findsNothing);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     },
   );
+  testWidgets('a device without room says so and does not mention the key', (
+    t,
+  ) async {
+    final p = ArchiveProfile()
+      ..failure = const CommandError.noSpace(operation: 'import-archive');
+    final files = MemoryArchives()
+      ..failure = const FileSystemException('', '', OSError('', 28));
+    await show(t, p, files);
+    await press(t, find.byType(CheckboxListTile));
+    await press(t, find.byKey(const Key('export-archive')));
+    expect(p.exports, 1);
+    expect(find.textContaining('No queda espacio'), findsOneWidget);
+
+    await press(t, find.text('Elegir archivo cifrado'));
+    await t.enterText(find.byKey(const Key('archive-import-secret')), 'key');
+    await t.pump();
+    await press(t, find.byKey(const Key('import-archive')));
+    expect(p.imports, 1);
+    expect(find.textContaining('No queda espacio'), findsOneWidget);
+    expect(find.textContaining('su clave y que pertenece'), findsNothing);
+    expect(FailureLog.codes.last, 'nospace:import-archive');
+  });
   testWidgets('native save result waits for an explicit foreground reveal', (
     t,
   ) async {

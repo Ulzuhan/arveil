@@ -39,6 +39,20 @@ Android 12+, the session explicitly requires user action. Android performs the f
 and asks the user to confirm. No uninstall, downgrade or data-clear fallback is
 offered. An expired announcement must be refreshed before installation.
 
+When the announcement has expired, the app says that whoever distributes it has
+not renewed it, with the signed date and this device's own, and offers the
+releases page of the project. It cannot tell a clock that runs ahead from a
+late renewal, which is why it shows both dates. If the device's date is before
+the packaged commit was made (`ARVEIL_BUILD_TIME`), it is certainly wrong and the
+app says so. An expired announcement never downloads or
+installs anything, nor advances the known sequence. An older announcement than
+the known one is refused as such, whatever its date.
+
+With the automatic check on, **Settings → Updates** is marked, saying since when,
+once checks have been failing for a week with no success in between. Turning the
+check on starts the count again. The screen also shows the date of the last
+successful check.
+
 An offer that expires, or that a newer announcement overtakes, leaves the
 screen. A check that fails, for lack of connection or because the service
 answered badly, keeps an offer that is still valid, with its download. If
@@ -263,14 +277,18 @@ downloaded package is removed when the app next starts, so it never stays after
 installing. The app hashes the bytes again while copying them into the
 installation session.
 
-`updates.json` in application support stores the opt-in choice, the last
-attempt and, for each update key and channel, the highest accepted sequence
-plus payload digest. A build with another key or channel starts its own
+`updates.json` in application support stores the opt-in choice, the dates of the
+last attempt and of the last success, while the automatic check is on the date
+of the first failure since that success or since it was turned on, and, for each
+update key and channel, the highest accepted sequence plus payload digest. The
+dates of the success and the failure only inform: earlier versions ignore them,
+an unreadable one is left out, and failing to write the failure date does not
+stop updates. A build with another key or channel starts its own
 history at zero; the others keep their protection. It contains no profile
 information. Atomic replacement must
 succeed before an announcement is offered. Repeating the exact announcement
 is allowed; a lower sequence or a changed payload at the same sequence is not.
-A failed read/write fails closed instead of resetting that protection. Do not
+Any other failed read/write fails closed instead of resetting that protection. Do not
 clear the app's data to recover: that deletes the encrypted profile as well.
 App storage deletion or a privileged local attacker can reset this state.
 

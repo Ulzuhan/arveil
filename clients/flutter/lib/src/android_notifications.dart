@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../l10n/l10n.dart';
+import 'profile_session.dart' show failureText;
 import 'rust/api/profile.dart';
 
 /// Activity notices on Android (ADR-014). The open Rust profile registers
@@ -89,8 +90,8 @@ class AndroidNotifications extends ChangeNotifier with WidgetsBindingObserver {
         onOpen?.call();
       }
       await reconcile();
-    } catch (_) {
-      error = currentStrings.pushUnavailable;
+    } catch (failure) {
+      error = failureText(failure, currentStrings.pushUnavailable);
       _changed();
     }
     if (!_closed) {
@@ -128,11 +129,11 @@ class AndroidNotifications extends ChangeNotifier with WidgetsBindingObserver {
         await _read('removed');
       }
       await reconcile();
-    } catch (_) {
+    } catch (failure) {
       // Off is already off on this phone; only the realm may still hold
       // the key, which no session uses and the next "on" replaces.
       error = enable
-          ? currentStrings.pushUnavailable
+          ? failureText(failure, currentStrings.pushUnavailable)
           : currentStrings.pushRemovalPending;
     } finally {
       busy = false;
@@ -151,8 +152,8 @@ class AndroidNotifications extends ChangeNotifier with WidgetsBindingObserver {
     if (!supported || _closed) return;
     try {
       await _read('battery');
-    } catch (_) {
-      error = currentStrings.pushUnavailable;
+    } catch (failure) {
+      error = failureText(failure, currentStrings.pushUnavailable);
       _changed();
     }
   }
@@ -204,8 +205,10 @@ class AndroidNotifications extends ChangeNotifier with WidgetsBindingObserver {
         }
         error = null;
       } while (_again && !_closed && _active);
-    } catch (_) {
-      if (!_closed) error = currentStrings.pushUnavailable;
+    } catch (failure) {
+      if (!_closed) {
+        error = failureText(failure, currentStrings.pushUnavailable);
+      }
     }
     _changed();
   }

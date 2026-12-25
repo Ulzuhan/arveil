@@ -710,6 +710,11 @@ sealed class CommandError with _$CommandError implements FrbException {
     required String operation,
     required String reason,
   }) = CommandError_FileSystem;
+
+  /// The device has no room left. What was being saved was not; a retry
+  /// works once there is space.
+  const factory CommandError.noSpace({required String operation}) =
+      CommandError_NoSpace;
   const factory CommandError.internal({
     required String operation,
     required String reason,
@@ -1406,13 +1411,14 @@ sealed class ProfileError with _$ProfileError implements FrbException {
     required int supported,
   }) = ProfileError_TooNew;
 
-  /// The profile exists but did not open: a wrong key looks like this.
+  /// The profile was read and did not open: a wrong key looks like this.
   const factory ProfileError.unusable({
     required String path,
     required String reason,
   }) = ProfileError_Unusable;
 
-  /// The directory itself could not be prepared.
+  /// The profile could not be read or written: no space or permission, a
+  /// disk error, or another program holding it. It says nothing of the key.
   const factory ProfileError.io({
     required String path,
     required String reason,

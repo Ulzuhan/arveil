@@ -245,7 +245,7 @@ pub enum ClientError {
     #[error("client: no device enrolled")]
     NoDevice,
     #[error("client: mls error: {0}")]
-    Mls(String),
+    Mls(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("client: invalid initial key package publication: {0}")]
     KeyPackagePublication(String),
     #[error("client: this device holds no root key; run this on the administration device")]
@@ -776,8 +776,7 @@ impl Client {
         let root = self.root()?.ok_or(ClientError::NoIdentity)?;
         let mut device_id = [0u8; 16];
         getrandom::fill(&mut device_id).map_err(|_| identity::IdentityError::Random)?;
-        let mls =
-            MlsIdentity::generate_for(&device_id).map_err(|e| ClientError::Mls(e.to_string()))?;
+        let mls = MlsIdentity::generate_for(&device_id).map_err(|e| ClientError::Mls(e.into()))?;
         let mls_signing_public = mls.signing_identity.signature_key.to_vec();
         let mls_signing_secret = mls.secret.as_bytes().to_vec();
         let mut keys = DeviceKeys::generate(mls_signing_public.clone())?;
@@ -909,8 +908,7 @@ impl Client {
         }
         let mut device_id = [0u8; 16];
         getrandom::fill(&mut device_id).map_err(|_| identity::IdentityError::Random)?;
-        let mls =
-            MlsIdentity::generate_for(&device_id).map_err(|e| ClientError::Mls(e.to_string()))?;
+        let mls = MlsIdentity::generate_for(&device_id).map_err(|e| ClientError::Mls(e.into()))?;
         let mls_signing_public = mls.signing_identity.signature_key.to_vec();
         let mls_signing_secret = mls.secret.as_bytes().to_vec();
         let mut keys = DeviceKeys::generate(mls_signing_public.clone())?;
@@ -2398,7 +2396,7 @@ impl Client {
             for _ in 0..5 {
                 packages.push(engine.key_package()
                     .and_then(|p| p.to_bytes())
-                    .map_err(|e| ClientError::Mls(e.to_string()))?);
+                    .map_err(|e| ClientError::Mls(e.into()))?);
             }
             let mut bytes = Vec::new();
             ciborium::ser::into_writer(&packages, &mut bytes)
@@ -2488,7 +2486,7 @@ impl Client {
                     engine
                         .key_package()
                         .and_then(|p| p.to_bytes())
-                        .map_err(|e| ClientError::Mls(e.to_string()))?,
+                        .map_err(|e| ClientError::Mls(e.into()))?,
                 );
             }
             let mut bytes = Vec::new();

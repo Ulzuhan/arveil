@@ -262,7 +262,47 @@ void main() {
     return session;
   }
 
-  testWidgets('cancelled save reveals no key; saved key clears on background', (
+  Future<void> leaveAndReturn(WidgetTester tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(find.text(secret), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text(secret), findsNothing);
+  }
+
+  const question = 'La clave ya no se muestra. ¿La guardaste?';
+
+  testWidgets('a kit is confirmed after leaving for a password manager', (
+    tester,
+  ) async {
+    final profile = RecoveryProfile()..ready();
+    final files = MemoryKitFiles()..saved = true;
+    await open(tester, profile, files: files);
+    await openSetting(tester, 'open-kit');
+    await tester.tap(find.text('Guardar kit cifrado'));
+    await tester.pumpAndSettle();
+    expect(find.text(secret), findsOneWidget);
+    expect(find.text(question), findsNothing);
+    await leaveAndReturn(tester);
+    expect(find.text(question), findsOneWidget);
+    expect(
+      find.textContaining('Nombre propuesto: arveil-identity.age'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Solo sirven juntos el último archivo y su clave.'),
+      findsOneWidget,
+    );
+    expect(profile.kitConfirmations, 0);
+    await tester.tap(find.text('Sí, la guardé'));
+    await tester.pumpAndSettle();
+    expect(profile.kitConfirmations, 1);
+    expect(find.text(question), findsNothing);
+    expect(find.textContaining('Kit y clave guardados'), findsOneWidget);
+  });
+
+  testWidgets('a cancelled save reveals no key and asks for no confirmation', (
     tester,
   ) async {
     final profile = RecoveryProfile()..ready();
@@ -271,19 +311,62 @@ void main() {
     await openSetting(tester, 'open-kit');
     await tester.tap(find.text('Guardar kit cifrado'));
     await tester.pumpAndSettle();
-    expect(find.text(secret), findsNothing);
+    await leaveAndReturn(tester);
+    expect(find.text(question), findsNothing);
+    // Nor does a cancelled second kit keep the question about the first.
     files.saved = true;
     await tester.tap(find.text('Guardar kit cifrado'));
     await tester.pumpAndSettle();
-    expect(find.text(secret), findsOneWidget);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await leaveAndReturn(tester);
+    files.saved = false;
+    await tester.tap(find.text('No: crear otro kit'));
     await tester.pumpAndSettle();
-    expect(find.text(secret), findsNothing);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
+    expect(find.text(question), findsNothing);
+    expect(profile.kitConfirmations, 0);
     await tester.tap(find.text('Posponer el kit'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('kit-deferred-warning')), findsOneWidget);
+  });
+
+  testWidgets('the key is copied as a secret, or as text without the channel', (
+    tester,
+  ) async {
+    const share = MethodChannel('io.github.ulzuhan.arveil/share');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <(String, Object?)>[];
+    void answer(MethodChannel channel, Object? Function(MethodCall) reply) {
+      messenger.setMockMethodCallHandler(channel, (call) async => reply(call));
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+
+    answer(SystemChannels.platform, (call) {
+      if (call.method == 'Clipboard.setData') {
+        calls.add(('clipboard', (call.arguments as Map)['text']));
+      }
+      return null;
+    });
+    answer(share, (_) => throw MissingPluginException());
+    await open(
+      tester,
+      RecoveryProfile()..ready(),
+      files: MemoryKitFiles()..saved = true,
+    );
+    await openSetting(tester, 'open-kit');
+    await tester.tap(find.text('Guardar kit cifrado'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copiar clave'));
+    await tester.pumpAndSettle();
+    expect(calls, [('clipboard', secret)]);
+    expect(find.text('Clave copiada'), findsOneWidget);
+
+    calls.clear();
+    answer(share, (call) {
+      calls.add((call.method, (call.arguments as Map)['text']));
+      return true;
+    });
+    await tester.tap(find.text('Copiar clave'));
+    await tester.pumpAndSettle();
+    expect(calls, [('secret', secret)]);
   });
   testWidgets(
     'confirming the saved key records the kit and ends the reminder',
@@ -367,6 +450,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(secret), findsNothing);
     expect(find.text('Mostrar clave del kit guardado'), findsNothing);
+    expect(find.text(question), findsOneWidget);
+  });
+
+  testWidgets('a key nobody saw is not asked about', (tester) async {
+    final files = MemoryKitFiles()..saving = Completer<bool>();
+    await open(tester, RecoveryProfile()..ready(), files: files);
+    await openSetting(tester, 'open-kit');
+    await tester.tap(find.text('Guardar kit cifrado'));
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    files.saving!.complete(true);
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    await leaveAndReturn(tester);
+    expect(find.text(question), findsNothing);
+    expect(find.text('Guardar kit cifrado'), findsOneWidget);
   });
 
   testWidgets(

@@ -32,7 +32,7 @@ pub const SLOT_GRANT: &str = "c";
 pub enum PairingError {
     #[error("pairing: not an {CODE_PREFIX} code")]
     NotACode,
-    #[error("pairing: {0} in the code is not hex")]
+    #[error("pairing: {0} in the code is not hex of the right length")]
     BadField(&'static str),
     #[error("pairing: the code names realm {got}, this device knows {known}")]
     WrongRealm { got: String, known: String },
@@ -63,14 +63,17 @@ impl PairingCode {
         if parts.len() != 6 || parts[0] != "arveil-pair" || parts[1] != "v1" {
             return Err(PairingError::NotACode);
         }
-        let field = |i: usize, name: &'static str| {
-            hex::decode(parts[i]).map_err(|_| PairingError::BadField(name))
+        let field = |i: usize, name: &'static str, len: usize| {
+            hex::decode(parts[i])
+                .ok()
+                .filter(|bytes| bytes.len() == len)
+                .ok_or(PairingError::BadField(name))
         };
         Ok(Self {
-            realm_id: field(2, "realm id")?,
-            pair_id: field(3, "pair id")?,
-            capability: field(4, "capability")?,
-            static_public: field(5, "static key")?,
+            realm_id: field(2, "realm id", 32)?,
+            pair_id: field(3, "pair id", 16)?,
+            capability: field(4, "capability", 32)?,
+            static_public: field(5, "static key", 32)?,
         })
     }
 
@@ -195,6 +198,29 @@ mod tests {
             PairingCode::parse("arveil-route:v1:aa"),
             Err(PairingError::NotACode)
         ));
+    }
+
+    #[test]
+    fn a_code_field_of_another_length_is_refused() {
+        let fields = [32, 16, 32, 32].map(|len| vec![5_u8; len]);
+        let code = |fields: &[Vec<u8>]| {
+            let fields: Vec<String> = fields.iter().map(hex::encode).collect();
+            format!("{CODE_PREFIX}:{}", fields.join(":"))
+        };
+        PairingCode::parse(&code(&fields)).unwrap();
+        for i in 0..fields.len() {
+            for len in [0, fields[i].len() - 1, fields[i].len() + 1] {
+                let mut other = fields.clone();
+                other[i] = vec![5; len];
+                assert!(
+                    matches!(
+                        PairingCode::parse(&code(&other)),
+                        Err(PairingError::BadField(_))
+                    ),
+                    "field {i} with {len} bytes"
+                );
+            }
+        }
     }
 
     /// ADR-012 §3 reverses the roles: the device that holds the root answers

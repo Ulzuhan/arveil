@@ -361,6 +361,15 @@ guardado**. A save completed in the background requires this explicit reveal
 after returning. Once back in the app, switching away again discards the pending
 key as well; export another copy if needed. Neither key is stored by Arveil.
 
+**Copiar clave** copies either key for a password manager. The copy is marked as
+sensitive: Android 13 and later hide it from the preview, and on a Mac it is not
+shared with your other devices. After you switch apps, the kit's key is no
+longer shown, but the screen asks **¿La guardaste?** next to the time and the
+proposed name of the file: **Sí, la guardé** records the kit as saved, and
+**No: crear otro kit** makes a new one. Only the latest file and its key work
+together. Leaving the screen or closing Arveil ends that question, and the
+reminder to save the kit stays.
+
 ## If something goes wrong (source after `0.1.0+11`)
 
 Open **Ajustes → Diagnóstico**. It shows a short report (version, commit,

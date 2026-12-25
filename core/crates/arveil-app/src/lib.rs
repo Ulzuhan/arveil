@@ -34,6 +34,8 @@ mod device_tests;
 mod devices;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod message_tests;
 pub use devices::{DeviceInventory, ManagedDevice, RevocationProgress};
 mod conversation_ui;
 pub use contacts::{ContactDevice, ContactSummary, SavedRecipient};
@@ -68,7 +70,7 @@ use arveil_core::attachments::{self, FileDescriptor};
 use arveil_core::channel::codec::Payload;
 use arveil_core::client::{Client, Conversation, OwnMailbox, Peer, StoredDevice, StoredRealm};
 use arveil_core::delivery::{Delivery, EventSender, PagedEvent};
-use arveil_core::envelope::{self, EnvelopeContext, KIND_MLS};
+use arveil_core::envelope::{self, EnvelopeContext, EnvelopeError, KIND_MLS};
 use arveil_core::mls::Engine;
 use arveil_core::storage::{SharedConn, StorageError};
 use futures_util::FutureExt;
@@ -80,20 +82,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::carrier::{Bootstrap, CliError, Connection, FailureKind};
 
-fn storage_error<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
-    move |error| CliError::Storage(format!("{context}: {error}"))
+fn storage_error<E: std::error::Error + 'static>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
+    move |error| CliError::local(CliError::Storage, context, &error)
 }
 
-fn protocol_error<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
-    move |error| CliError::Protocol(format!("{context}: {error}"))
+fn protocol_error<E: std::error::Error + 'static>(
+    context: &str,
+) -> impl FnOnce(E) -> CliError + '_ {
+    move |error| CliError::local(CliError::Protocol, context, &error)
 }
 
-fn domain_error<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
-    move |error| CliError::Domain(format!("{context}: {error}"))
+fn domain_error<E: std::error::Error + 'static>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
+    move |error| CliError::local(CliError::Domain, context, &error)
 }
 
-fn filesystem_error<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
-    move |error| CliError::FileSystem(format!("{context}: {error}"))
+fn filesystem_error(context: &str) -> impl FnOnce(std::io::Error) -> CliError + '_ {
+    move |error| CliError::local(CliError::FileSystem, context, &error)
 }
 
 /// A business operation exposed to every Arveil front end.
@@ -816,6 +820,15 @@ pub enum ApplicationError {
         source: CliError,
         partial: OperationResult,
     },
+    /// The device has no room left: nothing of this operation was saved
+    /// after that point, and a retry works once there is space.
+    #[error("no space left on the device during {operation:?}: {source}")]
+    NoSpace {
+        operation: Operation,
+        #[source]
+        source: CliError,
+        partial: OperationResult,
+    },
     #[error("internal failure during {operation:?}: {source}")]
     Internal {
         operation: Operation,
@@ -846,6 +859,7 @@ impl ApplicationError {
             | Self::Quota { operation, .. }
             | Self::Domain { operation, .. }
             | Self::FileSystem { operation, .. }
+            | Self::NoSpace { operation, .. }
             | Self::Internal { operation, .. } => Some(*operation),
             Self::Busy { operation, .. } | Self::Panicked { operation } => Some(*operation),
             Self::Interrupted { .. } => None,
@@ -867,6 +881,7 @@ impl ApplicationError {
             | Self::Quota { partial, .. }
             | Self::Domain { partial, .. }
             | Self::FileSystem { partial, .. }
+            | Self::NoSpace { partial, .. }
             | Self::Internal { partial, .. }
             | Self::Interrupted { partial, .. } => partial,
             // A refusal never started, and a panic left nothing a caller
@@ -1799,8 +1814,17 @@ pub enum ApplicationOpenError {
         found: u32,
         supported: u32,
     },
+    /// The file was read and is not a profile this key and this build open.
     #[error("cannot open client profile {}: {source}", path.display())]
     Unusable {
+        path: PathBuf,
+        #[source]
+        source: CliError,
+    },
+    /// The file could not be read or written: no space or permission, a disk
+    /// error, or another program holding it. It says nothing of the key.
+    #[error("cannot read client profile {}: {source}", path.display())]
+    Unreadable {
         path: PathBuf,
         #[source]
         source: CliError,
@@ -2055,9 +2079,6 @@ fn executor_for(config: ProfileConfig) -> Result<Arc<SerialExecutor>, Applicatio
         path: dir.clone(),
         source,
     };
-    std::fs::create_dir_all(config.dir())
-        .map_err(filesystem_error("data dir"))
-        .map_err(unusable)?;
     let conn = SharedConn::open_file_keyed(&config.dir().join("client.db"), config.key()).map_err(
         |error| match error {
             StorageError::SchemaTooNew { found, supported } => {
@@ -2067,6 +2088,10 @@ fn executor_for(config: ProfileConfig) -> Result<Arc<SerialExecutor>, Applicatio
                     supported,
                 }
             }
+            other if other.is_unreadable() => ApplicationOpenError::Unreadable {
+                path: dir.clone(),
+                source: storage_error("storage")(other),
+            },
             other => unusable(storage_error("storage")(other)),
         },
     )?;
@@ -3559,6 +3584,11 @@ fn classified_error(
             source,
             partial,
         },
+        FailureKind::NoSpace => ApplicationError::NoSpace {
+            operation,
+            source,
+            partial,
+        },
         FailureKind::Internal => ApplicationError::Internal {
             operation,
             source,
@@ -3691,10 +3721,9 @@ fn peer_summary(session: &LocalRead, peer: &Peer) -> Result<PeerSummary, CliErro
     Ok(PeerSummary {
         identity_id: peer.identity.clone(),
         device_id: peer.device_id.clone(),
-        label: contact.as_ref().map_or_else(
-            || hex::encode(&peer.identity[..4.min(peer.identity.len())]),
-            |c| c.label(),
-        ),
+        label: contact
+            .as_ref()
+            .map_or_else(|| short_hex(&peer.identity, 4), |c| c.label()),
         named: contact.as_ref().is_some_and(|c| c.name.is_some()),
         own,
         verified: contact.as_ref().is_some_and(|c| c.verified),
@@ -3830,10 +3859,7 @@ fn identity_label(client: &Client, identity: &[u8]) -> Result<String, CliError> 
     Ok(client
         .contact(identity)
         .map_err(storage_error("contact"))?
-        .map_or_else(
-            || hex::encode(&identity[..4.min(identity.len())]),
-            |c| c.label(),
-        ))
+        .map_or_else(|| short_hex(identity, 4), |c| c.label()))
 }
 
 /// Kinds of event this device wrote itself.
@@ -3984,8 +4010,31 @@ fn archived_conversations(
 fn open_client(config: &ProfileConfig) -> Result<Client, CliError> {
     std::fs::create_dir_all(config.dir()).map_err(filesystem_error("data dir"))?;
     let conn = SharedConn::open_file_keyed(&config.dir().join("client.db"), config.key())
-        .map_err(storage_error("storage"))?;
+        .map_err(|error| opening_error(error, || lacks_room(config.dir())))?;
     Client::open(conn).map_err(storage_error("client"))
+}
+
+/// SQLite needs files of its own beside the database, and when they do not fit
+/// it only says that it cannot open the database or that a write failed.
+fn opening_error(error: StorageError, lacks_room: impl FnOnce() -> bool) -> CliError {
+    if error.is_unreadable() && lacks_room() {
+        CliError::NoSpace(format!("storage: {error}"))
+    } else {
+        storage_error("storage")(error)
+    }
+}
+
+/// Whether a small file no longer fits in `dir`. The free space a system
+/// reports counts room that it does not give, so this writes one.
+fn lacks_room(dir: &Path) -> bool {
+    use std::io::Write;
+    let probe = dir.join("client.db-room");
+    let written = std::fs::File::create(&probe).and_then(|mut file| {
+        file.write_all(&vec![0; 1 << 20])?;
+        file.sync_all()
+    });
+    std::fs::remove_file(&probe).ok();
+    written.is_err_and(|error| filesystem_error("room")(error).kind() == FailureKind::NoSpace)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3999,19 +4048,27 @@ pub struct Route {
     pub hpke_public: Vec<u8>,
 }
 
+/// Every field has one length, and the identity derives from the root key.
 pub fn parse_route(value: &str) -> Result<Route, CliError> {
     let parts: Vec<&str> = value.split(':').collect();
     if parts.len() != 9 || parts[0] != "arveil-route" || parts[1] != "v1" {
         return Err(CliError::Domain("not an arveil-route:v1 string".into()));
     }
+    let field = |i: usize, name: &str, len: usize| {
+        let bytes = hex::decode(parts[i]).map_err(domain_error(name))?;
+        if bytes.len() != len {
+            return Err(CliError::Domain(format!("route: {name} length")));
+        }
+        Ok(bytes)
+    };
     let route = Route {
-        identity_id: hex::decode(parts[2]).map_err(domain_error("identity id"))?,
-        device_id: hex::decode(parts[3]).map_err(domain_error("device id"))?,
-        credential_hash: hex::decode(parts[4]).map_err(domain_error("credential hash"))?,
-        root_public: hex::decode(parts[5]).map_err(domain_error("root key"))?,
-        mailbox_id: hex::decode(parts[6]).map_err(domain_error("mailbox id"))?,
-        write_capability: hex::decode(parts[7]).map_err(domain_error("write capability"))?,
-        hpke_public: hex::decode(parts[8]).map_err(domain_error("hpke key"))?,
+        identity_id: field(2, "identity id", 32)?,
+        device_id: field(3, "device id", 16)?,
+        credential_hash: field(4, "credential hash", 32)?,
+        root_public: field(5, "root key", 32)?,
+        mailbox_id: field(6, "mailbox id", 16)?,
+        write_capability: field(7, "write capability", 32)?,
+        hpke_public: field(8, "hpke key", 32)?,
     };
     let verifying = route_root(&route)?;
     if arveil_core::identity::identity_id(&verifying) != route.identity_id {
@@ -4081,6 +4138,11 @@ fn shuffled_order(n: usize) -> Result<Vec<usize>, getrandom::Error> {
         order.swap(i, j);
     }
     Ok(order)
+}
+
+/// The first `bytes` of an identifier in hex, or all of it if it is shorter.
+pub fn short_hex(id: &[u8], bytes: usize) -> String {
+    hex::encode(&id[..bytes.min(id.len())])
 }
 
 fn random_delivery_id() -> Result<Vec<u8>, CliError> {
@@ -4182,14 +4244,16 @@ fn enqueue_for(
     peer: &Peer,
     event_id: Option<&[u8]>,
     mls_bytes: &[u8],
-) -> Result<Option<QueuedDelivery>, rusqlite::Error> {
+) -> Result<Option<QueuedDelivery>, CliError> {
     let (Some(mailbox), Some(hpke)) = (&peer.mailbox, &peer.hpke) else {
         return Ok(None);
     };
-    let delivery_id = random_delivery_id().map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let delivery_id = random_delivery_id()?;
     let ctx = EnvelopeContext::new(&s.realm.realm_id, mailbox, &delivery_id);
-    let sealed = envelope::seal(hpke, &ctx, KIND_MLS, mls_bytes)
-        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let sealed = envelope::seal(hpke, &ctx, KIND_MLS, mls_bytes).map_err(|error| match error {
+        EnvelopeError::TooLarge(_) => CliError::Domain(error.to_string()),
+        _ => CliError::Protocol(error.to_string()),
+    })?;
     s.delivery.enqueue(
         mailbox,
         &delivery_id,
@@ -4247,9 +4311,9 @@ fn enqueue_for_all(
     peers: &[Peer],
     event_id: Option<&[u8]>,
     mls_bytes: &[u8],
-) -> Result<FanOut, rusqlite::Error> {
+) -> Result<FanOut, CliError> {
     let mut out = FanOut::default();
-    let order = shuffled_order(peers.len()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let order = shuffled_order(peers.len()).map_err(domain_error("random"))?;
     for p in order.into_iter().map(|i| &peers[i]) {
         // A device known to be revoked receives nothing more.
         if p.revoked {
@@ -4421,7 +4485,7 @@ fn guard_revoked<C: MlsConfig>(conv: &Conversation, group: &Group<C>) -> Result<
         stuck.len(),
         stuck
             .iter()
-            .map(|d| hex::encode(&d[..4]))
+            .map(|d| short_hex(d, 4))
             .collect::<Vec<_>>()
             .join(", ")
     )))
@@ -4648,9 +4712,10 @@ fn roster_message<C: MlsConfig>(
 
 /// Pick the conversation a command acts on (M4.7).
 ///
-/// With one conversation nothing has to be said. With several, a hex prefix
-/// of the group id selects one, and anything ambiguous is refused with the
-/// candidates rather than guessed.
+/// With one conversation nothing has to be said. With several, a complete
+/// group id in hex or a prefix of it selects one. A complete id wins over a
+/// longer one that starts the same, and anything ambiguous is refused with
+/// the candidates rather than guessed.
 fn select_conversation(s: &Session, prefix: Option<&str>) -> Result<Conversation, CliError> {
     let all = s
         .client
@@ -4663,7 +4728,7 @@ fn select_conversation(s: &Session, prefix: Option<&str>) -> Result<Conversation
     }
     let describe = |list: &[Conversation]| {
         list.iter()
-            .map(|c| hex::encode(&c.group_id[..6]))
+            .map(|c| short_hex(&c.group_id, 6))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -4676,6 +4741,9 @@ fn select_conversation(s: &Session, prefix: Option<&str>) -> Result<Conversation
         ))),
         Some(p) => {
             let p = p.trim().to_ascii_lowercase();
+            if let Some(exact) = all.iter().find(|c| hex::encode(&c.group_id) == p) {
+                return Ok(exact.clone());
+            }
             let matches: Vec<Conversation> = all
                 .into_iter()
                 .filter(|c| hex::encode(&c.group_id).starts_with(&p))
@@ -4817,32 +4885,30 @@ async fn start_with_operation(
         })
         .transpose()?;
 
-    s.client
-        .unit_of_work(|| {
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    s.client.unit_of_work(|| {
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        s.client
+            .conversation_save(&conv)
+            .map_err(storage_error("conversation"))?;
+        let invitation_event = invitation.as_ref().map(|o| o.id.as_slice());
+        enqueue_for_all(&s, &conv.peers, invitation_event, &welcome)?;
+        enqueue_for_all(&s, &conv.peers, invitation_event, &roster)?;
+        if let Some(hello) = &hello {
+            enqueue_for_all(&s, &conv.peers, invitation_event, hello)?;
+        }
+        if let Some(op) = &mut invitation {
+            op.group_id = conv.group_id.clone();
+            op.state = "prepared".into();
+            // The mapping, MLS state, and immutable encrypted outbox are a
+            // single commit. A retry can only publish these same bytes.
             s.client
-                .conversation_save(&conv)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let invitation_event = invitation.as_ref().map(|o| o.id.as_slice());
-            enqueue_for_all(&s, &conv.peers, invitation_event, &welcome)?;
-            enqueue_for_all(&s, &conv.peers, invitation_event, &roster)?;
-            if let Some(hello) = &hello {
-                enqueue_for_all(&s, &conv.peers, invitation_event, hello)?;
-            }
-            if let Some(op) = &mut invitation {
-                op.group_id = conv.group_id.clone();
-                op.state = "prepared".into();
-                // The mapping, MLS state, and immutable encrypted outbox are a
-                // single commit. A retry can only publish these same bytes.
-                s.client
-                    .invitation_operation_save(op)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            }
-            Ok::<_, rusqlite::Error>(())
-        })
-        .map_err(storage_error("start unit"))?;
+                .invitation_operation_save(op)
+                .map_err(storage_error("invitation"))?;
+        }
+        Ok::<_, CliError>(())
+    })?;
     record_change(StateChange::ConversationCreated {
         group_id: conv.group_id.clone(),
         peers: conv.peers.len(),
@@ -4899,20 +4965,18 @@ async fn add(
         .map_err(protocol_error("commit"))?;
     let roster = roster_message(&s, &mut group, &all.peers)?;
 
-    s.client
-        .unit_of_work(|| {
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            s.client
-                .conversation_save(&all)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            enqueue_for_all(&s, &conv.peers, None, &commit_bytes)?;
-            enqueue_for(&s, &new_peer, None, &welcome)?;
-            enqueue_for_all(&s, &all.peers, None, &roster)?;
-            Ok::<_, rusqlite::Error>(())
-        })
-        .map_err(storage_error("add unit"))?;
+    s.client.unit_of_work(|| {
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        s.client
+            .conversation_save(&all)
+            .map_err(storage_error("conversation"))?;
+        enqueue_for_all(&s, &conv.peers, None, &commit_bytes)?;
+        enqueue_for(&s, &new_peer, None, &welcome)?;
+        enqueue_for_all(&s, &all.peers, None, &roster)?;
+        Ok::<_, CliError>(())
+    })?;
     record_change(StateChange::DeviceAdded {
         identity_id: newcomer.identity_id.clone(),
         device_id: newcomer.device_id.clone(),
@@ -4984,14 +5048,12 @@ async fn remove(
         .commit_message
         .to_bytes()
         .map_err(protocol_error("commit"))?;
-    s.client
-        .unit_of_work(|| {
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            enqueue_for_all(&s, &conv.peers, None, &bytes)
-        })
-        .map_err(storage_error("remove unit"))?;
+    s.client.unit_of_work(|| {
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        enqueue_for_all(&s, &conv.peers, None, &bytes)
+    })?;
     record_change(StateChange::DeviceRemoved {
         device_id: device_id.clone(),
         leaf: index,
@@ -5017,30 +5079,26 @@ fn queue_text(config: &ProfileConfig, text: &str, group: Option<&str>) -> Result
     let event_id = random_delivery_id()?;
 
     // Send unit: nothing leaves the device before this commits.
-    let fan = s
-        .client
-        .unit_of_work(|| {
-            let msg = group
-                .encrypt_application_message(
-                    &encode_event("text", text.as_bytes())
-                        .map_err(|_| rusqlite::Error::InvalidQuery)?,
-                    Default::default(),
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            s.delivery.record_event_by(
-                &conv.group_id,
-                &event_id,
-                "sent",
-                text.as_bytes(),
-                Some(&own_sender(&s)),
-            )?;
-            let bytes = msg.to_bytes().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
-        })
-        .map_err(storage_error("send unit"))?;
+    let fan = s.client.unit_of_work(|| {
+        let msg = group
+            .encrypt_application_message(
+                &encode_event("text", text.as_bytes())?,
+                Default::default(),
+            )
+            .map_err(protocol_error("mls encrypt"))?;
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        s.delivery.record_event_by(
+            &conv.group_id,
+            &event_id,
+            "sent",
+            text.as_bytes(),
+            Some(&own_sender(&s)),
+        )?;
+        let bytes = msg.to_bytes().map_err(protocol_error("mls encode"))?;
+        enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
+    })?;
     record_message(
         MessageReceipt {
             group_id: conv.group_id.clone(),
@@ -5220,7 +5278,11 @@ fn handle_mls<C: MlsConfig>(
                             let text = String::from_utf8_lossy(&ev.body);
                             let mut peers = Vec::new();
                             for line in text.lines() {
-                                let r = parse_route(line)?;
+                                // One route this device cannot use does not
+                                // hide the others, or what comes after them.
+                                let Ok(r) = parse_route(line) else {
+                                    continue;
+                                };
                                 // Own other devices are peers; only this
                                 // device itself is left out.
                                 if r.device_id != s.device.keys.device_id {
@@ -5430,6 +5492,9 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
             Ok(None) => record_change(StateChange::DuplicateDelivery {
                 delivery_id: item.delivery_id.clone(),
             }),
+            // Not a matter of this envelope: none can be kept until there
+            // is room, and the person has to know.
+            Err(e) if e.kind() == FailureKind::NoSpace => return Err(e),
             Err(e) => {
                 record_change(StateChange::DeliveryDeferred {
                     delivery_id: item.delivery_id.clone(),
@@ -5445,8 +5510,18 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     // credential; a network failure here waits for the next sync.
     let _ = requests::settle_in_person(&s, &engine, &mut conn).await;
     let _ = invitations::settle(&s, &engine, &mut conn).await;
-    if !config.manual_attachments {
-        download_pending(&s, &mut conn, config).await?;
+    // A file that this device cannot write stays pending, and is reported at
+    // the end: the messages are already kept, so they are acknowledged first.
+    let downloaded = if config.manual_attachments {
+        Ok(())
+    } else {
+        download_pending(&s, &mut conn, config).await
+    };
+    if downloaded
+        .as_ref()
+        .is_err_and(|error| !matches!(error.kind(), FailureKind::NoSpace | FailureKind::FileSystem))
+    {
+        return downloaded;
     }
     let unacked = s
         .delivery
@@ -5483,7 +5558,7 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     devices::prepare(config)?;
     publish_pending(config, &s, &mut conn).await?;
     conn.close().await;
-    Ok(())
+    downloaded
 }
 
 /// Ask the relay for the newest manifest of every identity in this
@@ -5782,28 +5857,22 @@ async fn send_file(
         .map_err(storage_error("mls load"))?;
     guard_revoked(&conv, &group)?;
     let event_id = random_delivery_id()?;
-    let fan = s
-        .client
-        .unit_of_work(|| {
-            let msg = group
-                .encrypt_application_message(
-                    &encode_event("file", &body).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                    Default::default(),
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            group
-                .write_to_storage()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            s.delivery.record_event(
-                &conv.group_id,
-                &event_id,
-                "sent-file",
-                format!("{name} ({} bytes)", plaintext.len()).as_bytes(),
-            )?;
-            let bytes = msg.to_bytes().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
-        })
-        .map_err(storage_error("send unit"))?;
+    let fan = s.client.unit_of_work(|| {
+        let msg = group
+            .encrypt_application_message(&encode_event("file", &body)?, Default::default())
+            .map_err(protocol_error("mls encrypt"))?;
+        group
+            .write_to_storage()
+            .map_err(storage_error("mls persist"))?;
+        s.delivery.record_event(
+            &conv.group_id,
+            &event_id,
+            "sent-file",
+            format!("{name} ({} bytes)", plaintext.len()).as_bytes(),
+        )?;
+        let bytes = msg.to_bytes().map_err(protocol_error("mls encode"))?;
+        enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
+    })?;
     record_message(
         MessageReceipt {
             group_id: conv.group_id.clone(),
@@ -5931,19 +6000,36 @@ async fn download_pending(
         }
         let outcome = match failure {
             Some(reason) => Err(reason),
-            None => attachments::decrypt(&d, &ciphertext)
-                .map_err(|e| e.to_string())
-                .and_then(|plain| {
+            None => match attachments::decrypt(&d, &ciphertext) {
+                Ok(plain) => {
                     let target = dir.join(d.safe_name());
-                    std::fs::write(&target, &plain)
-                        .map(|_| target)
-                        .map_err(|e| e.to_string())
-                })
-                .inspect(|_| {
-                    // The whole file is verified and written: the partial
-                    // copy has no further use.
-                    let _ = std::fs::remove_file(&part);
-                }),
+                    // Beside its target, which may be on another disk than
+                    // the profile, and hidden, as no received name is.
+                    let unfinished = dir.join(".download.new");
+                    let written = std::fs::write(&unfinished, &plain)
+                        .and_then(|_| std::fs::rename(&unfinished, &target));
+                    match written {
+                        Ok(()) => {
+                            // The whole file is verified and written: the
+                            // partial copy has no further use.
+                            let _ = std::fs::remove_file(&part);
+                            Ok(target)
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&unfinished);
+                            let reason = e.to_string();
+                            // Without room the file stays pending, with what
+                            // was downloaded, for a later sync.
+                            let error = filesystem_error("file")(e);
+                            if error.kind() == FailureKind::NoSpace {
+                                return Err(error);
+                            }
+                            Err(reason)
+                        }
+                    }
+                }
+                Err(e) => Err(e.to_string()),
+            },
         };
         match outcome {
             Ok(target) => {
@@ -7591,7 +7677,8 @@ mod tests {
             .device_authorize(&new_device.keys.public(), test_now)
             .unwrap();
         let bootstrap = realm.bootstrap();
-        let session_id = format!("{label}-session").into_bytes();
+        let mut session_id = label.as_bytes().to_vec();
+        session_id.resize(16, 0);
         let code = arveil_core::pairing::PairingCode {
             realm_id: realm.realm_id.clone(),
             pair_id: session_id.clone(),

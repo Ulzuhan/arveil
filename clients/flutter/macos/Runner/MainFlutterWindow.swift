@@ -336,19 +336,26 @@ enum UpdateChannel {
   }
 }
 
-/// Sharing a contact link (ADR-012 §4) through the system's share menu. The
-/// app only hands over the text; the person picks where it goes.
+/// Sharing a contact link (ADR-012 §4) through the system's share menu, and
+/// copying a key. The app only hands over the text; the person picks where it
+/// goes.
 enum ShareChannel {
   static func register(with controller: FlutterViewController) {
     let channel = FlutterMethodChannel(
       name: "io.github.ulzuhan.arveil/share",
       binaryMessenger: controller.engine.binaryMessenger)
     channel.setMethodCallHandler { [weak controller] call, result in
-      guard call.method == "text",
-        let arguments = call.arguments as? [String: Any],
-        let text = arguments["text"] as? String, !text.isEmpty,
-        let view = controller?.view
+      guard let arguments = call.arguments as? [String: Any],
+        let text = arguments["text"] as? String, !text.isEmpty
       else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      if call.method == "secret" {
+        result(copySecret(text))
+        return
+      }
+      guard call.method == "text", let view = controller?.view else {
         result(FlutterMethodNotImplemented)
         return
       }
@@ -357,6 +364,17 @@ enum ShareChannel {
       picker.show(relativeTo: anchor, of: view, preferredEdge: .minY)
       result(true)
     }
+  }
+
+  /// A key stays on this Mac, and clipboard managers that follow the
+  /// nspasteboard.org convention do not keep it.
+  private static func copySecret(_ text: String) -> Bool {
+    let item = NSPasteboardItem()
+    item.setString(text, forType: .string)
+    item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    let pasteboard = NSPasteboard.general
+    pasteboard.prepareForNewContents(with: .currentHostOnly)
+    return pasteboard.writeObjects([item])
   }
 }
 

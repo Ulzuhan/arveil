@@ -127,6 +127,7 @@ class UpdateController extends ChangeNotifier {
     required this.installer,
     required this.verifier,
     this.notifyOnly = false,
+    this.built,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final UpdateConfig? config;
@@ -139,8 +140,17 @@ class UpdateController extends ChangeNotifier {
   final UpdateTransport transport;
   final UpdateInstaller installer;
   final DateTime Function() now;
+
+  /// When the packaged commit was made; null in a local build.
+  final DateTime? built;
   bool automatic = false;
   DateTime? lastAttempt;
+
+  /// The last check that verified an announcement.
+  DateTime? lastSuccess;
+
+  /// The first of the failed checks since then, while they are automatic.
+  DateTime? failingSince;
 
   /// Rollback history per update identity: the public key and the channel.
   /// A build with another key or channel starts its own history at zero
@@ -154,6 +164,10 @@ class UpdateController extends ChangeNotifier {
   bool _disposed = false;
   bool _cancelled = false;
   String? error;
+
+  /// The signed date of the announcement that the service just gave and was
+  /// refused as 'expired'.
+  DateTime? expired;
   UpdatePhase phase = UpdatePhase.idle;
   UpdateDevice? device;
   UpdateManifest? manifest;
@@ -164,6 +178,22 @@ class UpdateController extends ChangeNotifier {
 
   bool get configured => config != null;
   bool get busy => _busy;
+
+  /// This device's date is before the app was built, so it is wrong.
+  bool get clockBehind => built != null && now().isBefore(built!);
+
+  /// Checks have failed for a week since they are automatic, none succeeding
+  /// in between.
+  bool get stalled {
+    final since = failingSince;
+    final last = lastAttempt;
+    return automatic &&
+        phase != UpdatePhase.checking &&
+        since != null &&
+        last != null &&
+        last.difference(since) >= const Duration(days: 7);
+  }
+
   bool get available =>
       manifest != null &&
       [
@@ -234,9 +264,18 @@ class UpdateController extends ChangeNotifier {
     }
     automatic = data['automatic'] as bool;
     lastAttempt = attempt;
+    lastSuccess = _date(data['lastSuccess']);
+    failingSince = _date(data['failingSince']);
     _histories
       ..clear()
       ..addAll(histories);
+  }
+
+  /// These dates only inform the person, so an unreadable one is left out
+  /// instead of stopping updates.
+  static DateTime? _date(Object? stamp) {
+    final date = stamp is String ? DateTime.tryParse(stamp) : null;
+    return date != null && date.isUtc ? date : null;
   }
 
   static ({int sequence, String? digest}) _history(
@@ -257,8 +296,13 @@ class UpdateController extends ChangeNotifier {
   Future<void> _save({
     bool? enabled,
     DateTime? attempt,
+    DateTime? failing,
     UpdateManifest? accepted,
   }) async {
+    final success = accepted == null ? lastSuccess : now().toUtc();
+    final since = accepted == null && enabled == null
+        ? failing ?? failingSince
+        : null;
     final histories = {
       ..._histories,
       if (accepted != null)
@@ -270,6 +314,8 @@ class UpdateController extends ChangeNotifier {
           'schema': 2,
           'automatic': enabled ?? automatic,
           'lastAttempt': (attempt ?? lastAttempt)?.toUtc().toIso8601String(),
+          'lastSuccess': ?success?.toIso8601String(),
+          'failingSince': ?since?.toIso8601String(),
           'feeds': {
             for (final MapEntry(:key, :value) in histories.entries)
               key: {'sequence': value.sequence, 'digest': value.digest},
@@ -282,6 +328,8 @@ class UpdateController extends ChangeNotifier {
     }
     if (enabled != null) automatic = enabled;
     if (attempt != null) lastAttempt = attempt;
+    lastSuccess = success;
+    failingSince = since;
     if (accepted != null) {
       _histories[_identity] = (
         sequence: accepted.sequence,
@@ -304,11 +352,13 @@ class UpdateController extends ChangeNotifier {
     _busy = true;
     _cancelled = false;
     error = null;
+    expired = null;
     _notify();
     try {
       await operation();
     } on UpdateFailure catch (e) {
       error = _cancelled ? null : e.code;
+      expired = e.expires;
     } on PlatformException catch (e) {
       error = ['permission', 'package', 'storage', 'cancelled'].contains(e.code)
           ? e.code
@@ -377,9 +427,28 @@ class UpdateController extends ChangeNotifier {
           : UpdatePhase.incompatible;
     } catch (_) {
       await _keepOffer(previous);
+      await _noteFailure();
       rethrow;
     }
   });
+
+  /// Dates a run of failed checks by the first of them. A date later than
+  /// this attempt came from a wrong clock and starts again; an attempt from
+  /// before the app was built has a wrong date itself and is not noted.
+  Future<void> _noteFailure() async {
+    if (_stateFailed || !automatic) return;
+    if (built?.isAfter(lastAttempt!) ?? false) return;
+    final since = failingSince;
+    if (since != null && !since.isAfter(lastAttempt!)) return;
+    try {
+      await _save(failing: lastAttempt);
+    } on UpdateFailure {
+      // Only this date was new: the protection against older announcements
+      // is as it was, in memory and on disk, and the check's own failure is
+      // the one to show.
+      _stateFailed = false;
+    }
+  }
 
   /// After a failed check, an offer that is still valid stays, with its
   /// package if one was downloaded: a dropped connection or a bad reply from
@@ -412,7 +481,8 @@ class UpdateController extends ChangeNotifier {
   }
 
   /// The freshness test [check] made, repeated before each use of an offer;
-  /// an offer that fails it is dropped.
+  /// an offer that fails it is dropped. Nothing was asked of the service, so
+  /// its date does not say that nobody renewed it.
   Future<void> _fresh(UpdateManifest selected) async {
     try {
       selected.checkFreshness(
@@ -420,9 +490,9 @@ class UpdateController extends ChangeNotifier {
         lastSequence: _sequence,
         lastDigest: _digest,
       );
-    } on UpdateFailure {
+    } on UpdateFailure catch (e) {
       await _dropOffer();
-      rethrow;
+      throw UpdateFailure(e.code);
     }
   }
 
@@ -494,6 +564,7 @@ class UpdateController extends ChangeNotifier {
       await _fresh(selected);
     } on UpdateFailure catch (e) {
       error = e.code;
+      expired = null;
       _notify();
       return;
     }
@@ -506,6 +577,7 @@ class UpdateController extends ChangeNotifier {
       await installer.open(link);
     } catch (_) {
       error = 'browser';
+      expired = null;
       _notify();
     }
   }

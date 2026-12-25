@@ -13,6 +13,9 @@ import 'updates/manifest.dart';
 const appVersion = String.fromEnvironment('ARVEIL_VERSION');
 const appRevision = String.fromEnvironment('ARVEIL_REVISION');
 
+/// When that commit was made, in UTC.
+const appBuildTime = String.fromEnvironment('ARVEIL_BUILD_TIME');
+
 final _operation = RegExp(r'^[a-z0-9-]{1,40}$');
 
 /// What kind of failure happened and during which operation: never its
@@ -29,6 +32,7 @@ String failureCode(Object failure) {
     CommandError_Quota(:final operation) => 'quota:${op(operation)}',
     CommandError_Domain(:final operation) => 'domain:${op(operation)}',
     CommandError_FileSystem(:final operation) => 'filesystem:${op(operation)}',
+    CommandError_NoSpace(:final operation) => 'nospace:${op(operation)}',
     CommandError_Internal(:final operation) => 'internal:${op(operation)}',
     CommandError_Interrupted() => 'interrupted',
     ProfileError_BadKey() => 'profile:bad-key',

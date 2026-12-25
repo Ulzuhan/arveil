@@ -3,6 +3,7 @@ import 'package:arveil/src/conversations_page.dart';
 import 'package:arveil/src/design/design.dart';
 import 'package:arveil/src/profile_session.dart';
 import 'package:arveil/src/rust/api/profile.dart';
+import 'package:arveil/src/updates/controller.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -44,6 +45,7 @@ Future<HomeProfile> openHome(
   WidgetTester tester,
   Size size, {
   HomeProfile? profile,
+  UpdateController? updates,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -53,7 +55,7 @@ Future<HomeProfile> openHome(
   final opened = profile;
   final session = ProfileSession(opener: () async => opened);
   addTearDown(session.dispose);
-  await tester.pumpWidget(ArveilApp(session: session));
+  await tester.pumpWidget(ArveilApp(session: session, updates: updates));
   await tester.tap(find.text('Abrir perfil'));
   await tester.pumpAndSettle();
   return profile;

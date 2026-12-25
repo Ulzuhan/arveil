@@ -173,16 +173,20 @@ void main() {
         : (histories.values.single as Map)['sequence'] as int;
   }
 
-  UpdateController makeController([UpdateConfig? other, bool mac = false]) =>
-      UpdateController(
-        verifier: ed25519,
-        config: other ?? config,
-        store: store,
-        transport: transport,
-        installer: installer,
-        notifyOnly: mac,
-        now: () => time,
-      );
+  UpdateController makeController([
+    UpdateConfig? other,
+    bool mac = false,
+    DateTime? built,
+  ]) => UpdateController(
+    verifier: ed25519,
+    config: other ?? config,
+    store: store,
+    transport: transport,
+    installer: installer,
+    notifyOnly: mac,
+    built: built,
+    now: () => time,
+  );
 
   setUp(() async {
     key = await Ed25519().newKeyPairFromSeed(List.generate(32, (i) => i));
@@ -315,8 +319,135 @@ void main() {
     );
     await controller.check();
     expect(controller.error, 'expired');
+    expect(controller.expired, DateTime.utc(2030));
     expect(controller.available, false);
     expect(storedSequence(), 0);
+  });
+
+  test('a run of failed checks is dated by its first and ends with a success, '
+      'also across restarts', () async {
+    Map<String, Object?> stored() =>
+        jsonDecode(store.value!) as Map<String, Object?>;
+    await controller.check();
+    expect(controller.lastSuccess, clock);
+    expect(stored(), isNot(contains('failingSince')));
+
+    await controller.setAutomatic(true);
+    transport.fail = true;
+    for (var day = 1; day <= 8; day++) {
+      time = clock.add(Duration(days: day));
+      expect(controller.stalled, false, reason: 'before day $day');
+      controller.dispose();
+      controller = makeController();
+      await controller.load();
+      await controller.checkAutomatically();
+      expect(controller.error, 'network');
+      expect(controller.lastSuccess, clock);
+      expect(controller.failingSince, clock.add(const Duration(days: 1)));
+    }
+    expect(controller.stalled, true);
+
+    // A newer version, installed by hand, goes on with the count.
+    controller.dispose();
+    controller = makeController(
+      null,
+      false,
+      clock.add(const Duration(days: 7)),
+    );
+    await controller.load();
+    await controller.check();
+    expect(controller.failingSince, clock.add(const Duration(days: 1)));
+    expect(controller.stalled, true);
+
+    transport.fail = false;
+    time = clock.add(const Duration(days: 9));
+    await controller.checkAutomatically();
+    expect(controller.error, null);
+    expect(controller.stalled, false);
+    expect(controller.lastSuccess, time);
+    expect(stored()['schema'], 2, reason: 'earlier versions still read it');
+    expect(stored(), isNot(contains('failingSince')));
+  });
+
+  test('a wrong clock does not date a run of failures', () async {
+    controller.dispose();
+    controller = makeController(null, false, DateTime.utc(2029, 12));
+    await controller.setAutomatic(true);
+    transport.fail = true;
+    time = DateTime.utc(2020);
+    await controller.check();
+    expect(controller.error, 'network');
+    expect(controller.failingSince, null);
+    time = DateTime.utc(2035);
+    await controller.check();
+    expect(controller.failingSince, time);
+    time = clock;
+    await controller.check();
+    expect(controller.failingSince, clock);
+    expect(controller.stalled, false);
+    time = DateTime.utc(2020);
+    await controller.check();
+    expect(controller.failingSince, clock);
+  });
+
+  test('failures from before checks were automatic do not count', () async {
+    transport.fail = true;
+    await controller.check();
+    expect(controller.failingSince, null);
+    await controller.setAutomatic(true);
+    await controller.check();
+    expect(controller.failingSince, clock);
+    time = clock.add(const Duration(days: 60));
+    await controller.check();
+    expect(controller.stalled, true);
+    await controller.setAutomatic(false);
+    expect(controller.stalled, false, reason: 'nobody asked for these checks');
+    time = clock.add(const Duration(days: 61));
+    await controller.setAutomatic(true);
+    await controller.checkAutomatically();
+    expect(controller.error, 'network');
+    expect(controller.stalled, false);
+    expect(controller.failingSince, time);
+  });
+
+  test('a failure date that cannot be written does not stop updates', () async {
+    await controller.setAutomatic(true);
+    transport.fail = true;
+    store.failAt = store.writes + 2;
+    await controller.check();
+    expect(controller.error, 'network');
+    expect(controller.failingSince, null);
+    transport.fail = false;
+    await controller.check();
+    expect(controller.error, null);
+    expect(controller.available, true);
+  });
+
+  test('an older announcement past its date is a rollback', () async {
+    transport.wire = await sign(payload(sequence: 10));
+    await controller.check();
+    transport.wire = await sign(
+      payload(sequence: 9, expires: '2029-12-15T12:00:00Z'),
+    );
+    await controller.check();
+    expect(controller.error, 'rollback');
+    expect(controller.expired, null);
+    expect(storedSequence(), 10);
+  });
+
+  test('an unreadable informative date does not stop updates', () async {
+    await controller.check();
+    store.value = jsonEncode({
+      ...jsonDecode(store.value!) as Map<String, Object?>,
+      'lastSuccess': 7,
+      'failingSince': 'yesterday',
+    });
+    final restarted = makeController();
+    addTearDown(restarted.dispose);
+    await restarted.load();
+    expect(restarted.error, null);
+    expect(restarted.lastSuccess, null);
+    expect(restarted.failingSince, null);
   });
 
   test(
@@ -539,6 +670,7 @@ void main() {
         'schema',
         'automatic',
         'lastAttempt',
+        'lastSuccess',
         'feeds',
       });
       final history = (state['feeds'] as Map).values.single as Map;
@@ -664,6 +796,7 @@ void main() {
     time = DateTime.utc(2030, 3, 1);
     await controller.download();
     expect(controller.error, 'expired');
+    expect(controller.expired, null, reason: 'nobody was asked for a new one');
     expect(controller.available, false);
     expect(controller.manifest, null);
     await controller.download();
@@ -831,6 +964,52 @@ void main() {
     expect(installer.installs, 0);
   });
 
+  for (final (built, today) in [
+    (null, 'hoy es 1/1/2030: si no es así'),
+    (DateTime.utc(2029, 12), 'hoy es 1/1/2030: si no es así'),
+    (DateTime.utc(2030, 1, 2), 'hoy es 1/1/2030, antes de que se hiciera'),
+  ]) {
+    testWidgets(
+      'an expired announcement names who must renew it (built: $built)',
+      (tester) async {
+        final expired = makeController(null, false, built);
+        addTearDown(expired.dispose);
+        transport.wire =
+            await tester.runAsync(
+                  () => sign(payload(expires: '2029-12-15T12:00:00Z')),
+                )
+                as List<int>;
+        await tester.runAsync(expired.check);
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('es'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: UpdatesPage(controller: expired),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final releases = find.byKey(const Key('updates-releases'));
+        expect(
+          find.text(
+            'Quien distribuye Arveil no ha renovado el anuncio de '
+            'actualizaciones, que caducó el 15/12/2029.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining(today), findsOneWidget);
+        await tester.ensureVisible(releases);
+        await tester.pumpAndSettle();
+        await tester.tap(releases);
+        await tester.pumpAndSettle();
+        expect(installer.opened, [
+          Uri.parse('https://github.com/Ulzuhan/arveil/releases'),
+        ]);
+        expect(releases, findsOneWidget, reason: 'the notice stays');
+      },
+    );
+  }
+
   /// The app's arrangement: the banner above the navigator it watches.
   Widget app({required void Function(double) inset}) {
     final navigator = GlobalKey<NavigatorState>();
@@ -941,7 +1120,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Download: 0.0 MiB'), findsOneWidget);
-    await tester.tap(find.text('Release notes on example.org'));
+    final notes = find.text('Release notes on example.org');
+    await tester.ensureVisible(notes);
+    await tester.pumpAndSettle();
+    await tester.tap(notes);
     await tester.pumpAndSettle();
     expect(installer.opened, [Uri.parse('https://example.org/releases/18')]);
   });

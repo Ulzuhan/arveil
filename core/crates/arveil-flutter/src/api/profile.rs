@@ -233,9 +233,10 @@ pub enum ProfileError {
         found: u32,
         supported: u32,
     },
-    /// The profile exists but did not open: a wrong key looks like this.
+    /// The profile was read and did not open: a wrong key looks like this.
     Unusable { path: String, reason: String },
-    /// The directory itself could not be prepared.
+    /// The profile could not be read or written: no space or permission, a
+    /// disk error, or another program holding it. It says nothing of the key.
     Io { path: String, reason: String },
 }
 
@@ -370,6 +371,11 @@ pub enum CommandError {
     FileSystem {
         operation: String,
         reason: String,
+    },
+    /// The device has no room left. What was being saved was not; a retry
+    /// works once there is space.
+    NoSpace {
+        operation: String,
     },
     Internal {
         operation: String,
@@ -1896,6 +1902,13 @@ fn profile_error(error: ApplicationOpenError) -> ProfileError {
             path: shown(path),
             reason: source.to_string(),
         },
+        ApplicationOpenError::Unreadable {
+            ref path,
+            ref source,
+        } => ProfileError::Io {
+            path: shown(path),
+            reason: source.to_string(),
+        },
         ApplicationOpenError::Io {
             ref path,
             ref source,
@@ -1930,6 +1943,7 @@ fn command_error(error: ApplicationError) -> CommandError {
         ApplicationError::Quota { .. } => CommandError::Quota { operation, reason },
         ApplicationError::Domain { .. } => CommandError::Domain { operation, reason },
         ApplicationError::FileSystem { .. } => CommandError::FileSystem { operation, reason },
+        ApplicationError::NoSpace { .. } => CommandError::NoSpace { operation },
         ApplicationError::Internal { .. } => CommandError::Internal { operation, reason },
         ApplicationError::Interrupted { .. } => CommandError::Interrupted { reason },
     }
@@ -2066,7 +2080,9 @@ fn invitation_error(error: ApplicationError) -> InvitationProblem {
     use arveil_app::carrier::CliError;
     match error {
         ApplicationError::Transport { .. } => InvitationProblem::Offline,
-        ApplicationError::Storage { .. } => InvitationProblem::Storage,
+        ApplicationError::Storage { .. } | ApplicationError::NoSpace { .. } => {
+            InvitationProblem::Storage
+        }
         ApplicationError::Busy { .. } | ApplicationError::Quota { .. } => InvitationProblem::Busy,
         ApplicationError::Domain { source, .. } | ApplicationError::Protocol { source, .. } => {
             match source {

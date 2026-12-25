@@ -172,7 +172,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updatesErrorExpired =>
-      'The update announcement has expired. Check your device’s date and check for updates again.';
+      'This offer has expired. Check for updates again.';
+
+  @override
+  String updatesNotRenewed(String date) {
+    return 'Whoever distributes Arveil has not renewed the update announcement, which expired on $date.';
+  }
+
+  @override
+  String updatesNotRenewedDetail(String today) {
+    return 'The app keeps working. You can see whether there is a new version on the releases page. For this device today is $today: if that is wrong, correct the date and check again.';
+  }
+
+  @override
+  String updatesClockBehind(String today) {
+    return 'The app keeps working. This device says that today is $today, before this version of Arveil was made: correct the date and check again.';
+  }
+
+  @override
+  String get updatesReleases => 'See Arveil\'s releases';
+
+  @override
+  String updatesLastSuccess(String date) {
+    return 'Last successful check: $date';
+  }
+
+  @override
+  String updatesStalled(String date) {
+    return 'Cannot be checked since $date';
+  }
 
   @override
   String get updatesErrorRollback =>
@@ -388,7 +416,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorProfileUnusable =>
-      'The profile could not be decrypted. Keep the data and check its key.';
+      'Arveil does not recognise the saved profile with this device\'s key. Do not delete the data: close the app and try again.';
 
   @override
   String get errorProfileIo =>
@@ -429,6 +457,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get errorBusy =>
       'Another operation is in progress. Wait and try again.';
+
+  @override
+  String get errorNoSpace =>
+      'There is no space left on the device. Free some space and try again.';
 
   @override
   String get errorStorage =>
@@ -479,6 +511,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String syncRefused(String last) {
     return 'The server refused to sync$last';
+  }
+
+  @override
+  String syncLocalFailure(String last) {
+    return 'Could not save on this device$last';
   }
 
   @override
@@ -573,7 +610,30 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get kitKeyDisappears =>
-      'The key disappears when you leave this screen or switch apps. If you lose it, create a new kit.';
+      'The key disappears when you leave this screen or switch apps. If you only switch apps, you can confirm that you saved it when you return. If you lose it, create a new kit.';
+
+  @override
+  String get kitKeyHidden => 'The key is no longer shown. Did you save it?';
+
+  @override
+  String get kitKeyHiddenYes => 'Yes, I saved it';
+
+  @override
+  String get kitKeyHiddenNo => 'No: create another kit';
+
+  @override
+  String get kitLatestPair => 'Only the latest file and its key work together.';
+
+  @override
+  String kitFileSaved(String name, String time) {
+    return 'Saved at $time. Proposed name: $name; if it already existed, the system may have added a number.';
+  }
+
+  @override
+  String get secretCopy => 'Copy key';
+
+  @override
+  String get secretCopied => 'Key copied';
 
   @override
   String get kitKeySavedConfirm => 'I have saved the key separately';
@@ -1546,6 +1606,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syncRefusedTitle => 'Sync refused';
+
+  @override
+  String get syncLocalFailureTitle => 'Could not save';
 
   @override
   String get conversationDetails => 'Conversation details';

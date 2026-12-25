@@ -377,8 +377,44 @@ abstract class AppLocalizations {
   /// No description provided for @updatesErrorExpired.
   ///
   /// In es, this message translates to:
-  /// **'El anuncio de actualización ha caducado. Comprueba la fecha del dispositivo y vuelve a buscar actualizaciones.'**
+  /// **'Esta oferta ha caducado. Vuelve a buscar actualizaciones.'**
   String get updatesErrorExpired;
+
+  /// No description provided for @updatesNotRenewed.
+  ///
+  /// In es, this message translates to:
+  /// **'Quien distribuye Arveil no ha renovado el anuncio de actualizaciones, que caducó el {date}.'**
+  String updatesNotRenewed(String date);
+
+  /// No description provided for @updatesNotRenewedDetail.
+  ///
+  /// In es, this message translates to:
+  /// **'La app sigue funcionando. Puedes ver si hay una versión nueva en la página de versiones. Para este dispositivo hoy es {today}: si no es así, corrige la fecha y vuelve a buscar.'**
+  String updatesNotRenewedDetail(String today);
+
+  /// No description provided for @updatesClockBehind.
+  ///
+  /// In es, this message translates to:
+  /// **'La app sigue funcionando. Este dispositivo dice que hoy es {today}, antes de que se hiciera esta versión de Arveil: corrige la fecha y vuelve a buscar.'**
+  String updatesClockBehind(String today);
+
+  /// No description provided for @updatesReleases.
+  ///
+  /// In es, this message translates to:
+  /// **'Ver las versiones de Arveil'**
+  String get updatesReleases;
+
+  /// No description provided for @updatesLastSuccess.
+  ///
+  /// In es, this message translates to:
+  /// **'Última comprobación correcta: {date}'**
+  String updatesLastSuccess(String date);
+
+  /// No description provided for @updatesStalled.
+  ///
+  /// In es, this message translates to:
+  /// **'No se pueden comprobar desde el {date}'**
+  String updatesStalled(String date);
 
   /// No description provided for @updatesErrorRollback.
   ///
@@ -737,7 +773,7 @@ abstract class AppLocalizations {
   /// No description provided for @errorProfileUnusable.
   ///
   /// In es, this message translates to:
-  /// **'No se pudo descifrar el perfil. Conserva los datos y comprueba su clave.'**
+  /// **'Arveil no reconoce el perfil guardado con la clave de este dispositivo. No borres los datos: cierra la app y vuelve a intentarlo.'**
   String get errorProfileUnusable;
 
   /// No description provided for @errorProfileIo.
@@ -799,6 +835,12 @@ abstract class AppLocalizations {
   /// In es, this message translates to:
   /// **'Hay otra operación en curso. Espera y vuelve a intentarlo.'**
   String get errorBusy;
+
+  /// No description provided for @errorNoSpace.
+  ///
+  /// In es, this message translates to:
+  /// **'No queda espacio en el dispositivo. Libera espacio y vuelve a intentarlo.'**
+  String get errorNoSpace;
 
   /// No description provided for @errorStorage.
   ///
@@ -871,6 +913,12 @@ abstract class AppLocalizations {
   /// In es, this message translates to:
   /// **'El servidor rechazó la sincronización{last}'**
   String syncRefused(String last);
+
+  /// {last} is empty or syncLastSuffix.
+  ///
+  /// In es, this message translates to:
+  /// **'No se pudo guardar en este dispositivo{last}'**
+  String syncLocalFailure(String last);
 
   /// No description provided for @chatErrorHistory.
   ///
@@ -1025,8 +1073,50 @@ abstract class AppLocalizations {
   /// No description provided for @kitKeyDisappears.
   ///
   /// In es, this message translates to:
-  /// **'La clave desaparece al salir de esta pantalla o cambiar de aplicación. Si la pierdes, crea un kit nuevo.'**
+  /// **'La clave desaparece al salir de esta pantalla o cambiar de aplicación. Si solo cambias de aplicación, al volver podrás confirmar que la guardaste. Si la pierdes, crea un kit nuevo.'**
   String get kitKeyDisappears;
+
+  /// No description provided for @kitKeyHidden.
+  ///
+  /// In es, this message translates to:
+  /// **'La clave ya no se muestra. ¿La guardaste?'**
+  String get kitKeyHidden;
+
+  /// No description provided for @kitKeyHiddenYes.
+  ///
+  /// In es, this message translates to:
+  /// **'Sí, la guardé'**
+  String get kitKeyHiddenYes;
+
+  /// No description provided for @kitKeyHiddenNo.
+  ///
+  /// In es, this message translates to:
+  /// **'No: crear otro kit'**
+  String get kitKeyHiddenNo;
+
+  /// No description provided for @kitLatestPair.
+  ///
+  /// In es, this message translates to:
+  /// **'Solo sirven juntos el último archivo y su clave.'**
+  String get kitLatestPair;
+
+  /// {name} is the proposed file name; {time} a time of day such as 16:05.
+  ///
+  /// In es, this message translates to:
+  /// **'Guardado a las {time}. Nombre propuesto: {name}; si ya existía, el sistema pudo añadirle un número.'**
+  String kitFileSaved(String name, String time);
+
+  /// No description provided for @secretCopy.
+  ///
+  /// In es, this message translates to:
+  /// **'Copiar clave'**
+  String get secretCopy;
+
+  /// No description provided for @secretCopied.
+  ///
+  /// In es, this message translates to:
+  /// **'Clave copiada'**
+  String get secretCopied;
 
   /// No description provided for @kitKeySavedConfirm.
   ///
@@ -2563,6 +2653,12 @@ abstract class AppLocalizations {
   /// In es, this message translates to:
   /// **'Sincronización rechazada'**
   String get syncRefusedTitle;
+
+  /// No description provided for @syncLocalFailureTitle.
+  ///
+  /// In es, this message translates to:
+  /// **'No se pudo guardar'**
+  String get syncLocalFailureTitle;
 
   /// No description provided for @conversationDetails.
   ///
