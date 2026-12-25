@@ -5,7 +5,8 @@ import 'rust/api/profile.dart';
 // What the chat list and the conversation say about conversations, as
 // text. Code outside widgets reads [currentStrings].
 
-String shortId(String id) => id.length <= 12 ? id : id.substring(0, 12);
+String shortId(String id, [int length = 12]) =>
+    id.length <= length ? id : id.substring(0, length);
 
 /// Whether more than one other identity writes in a conversation, so
 /// messages need their author named.

@@ -5,6 +5,7 @@ use std::path::Path;
 use arveil_app::{
     Application, ApplicationError, ConversationHistory, DeliveryStatus, LocalAcceptance,
     ManifestSource, MessageKind, OperationResult, RemovalOutcome, StateChange, UploadRestartReason,
+    short_hex,
 };
 
 use crate::carrier::CliError;
@@ -246,7 +247,7 @@ fn render_change(change: StateChange) {
             ..
         } => println!(
             "undeliverable: mailbox {} refused the envelope ({reason})",
-            hex::encode(&mailbox_id[..4])
+            short_hex(&mailbox_id, 4)
         ),
         StateChange::DeliveryChanged { .. } => {}
         StateChange::EnvelopesPublished { count, pending } => {
@@ -281,7 +282,7 @@ fn render_change(change: StateChange) {
         } => println!(
             "added: device {} of {} (epoch {epoch})",
             hex::encode(device_id),
-            hex::encode(&identity_id[..4])
+            short_hex(&identity_id, 4)
         ),
         StateChange::DeviceRemoved {
             device_id,
@@ -340,11 +341,11 @@ fn render_change(change: StateChange) {
         } => match source {
             ManifestSource::Realm => println!(
                 "manifest {sequence} for {} from the realm: {revoked_devices} revoked device(s)",
-                hex::encode(&identity_id[..4])
+                short_hex(&identity_id, 4)
             ),
             ManifestSource::Group => println!(
                 "manifest {sequence} for {}: {active_devices} active, {revoked_devices} revoked{}",
-                hex::encode(&identity_id[..4]),
+                short_hex(&identity_id, 4),
                 if already_known {
                     " (already known)"
                 } else {
@@ -357,7 +358,7 @@ fn render_change(change: StateChange) {
             reason,
         } => println!(
             "manifest for {} refused: {reason}",
-            hex::encode(&identity_id[..4])
+            short_hex(&identity_id, 4)
         ),
         StateChange::DeviceRevoked {
             device_id,
@@ -365,14 +366,14 @@ fn render_change(change: StateChange) {
         } => println!(
             "revoked: device {} (credential {})",
             hex::encode(device_id),
-            hex::encode(&credential_hash[..4])
+            short_hex(&credential_hash, 4)
         ),
         StateChange::RealmRevocationPublished => {
             println!("published: the realm refuses that device from now on")
         }
         StateChange::ConversationManifestSent { group_id, removal } => println!(
             "conversation {}: manifest sent{}",
-            hex::encode(&group_id[..4]),
+            short_hex(&group_id, 4),
             match removal {
                 RemovalOutcome::Removed { epoch } => format!(", leaf removed (epoch {epoch})"),
                 RemovalOutcome::LeftToCommitter => ", removal left to the committer".into(),
@@ -571,7 +572,7 @@ fn render_history(conversation: ConversationHistory) {
             .map(|peer| format!(
                 "{}/{}{}{}{}",
                 peer.label,
-                hex::encode(&peer.device_id[..4]),
+                short_hex(&peer.device_id, 4),
                 if peer.own { " (own)" } else { "" },
                 if peer.verified { " (verified)" } else { "" },
                 if peer.routable { "" } else { " (no route)" },
@@ -604,7 +605,7 @@ fn render_history(conversation: ConversationHistory) {
         for state in event.delivery_states {
             println!(
                 "             -> mailbox {}: {}",
-                hex::encode(&state.mailbox_id[..4]),
+                short_hex(&state.mailbox_id, 4),
                 state.state
             );
         }

@@ -687,7 +687,10 @@ pub(crate) async fn settle<C: MlsConfig>(
             let Some(text) = route_of_peer(peer) else {
                 continue;
             };
-            let parsed = parse_route(&text)?;
+            // A route stored by an older version may not be usable.
+            let Ok(parsed) = parse_route(&text) else {
+                continue;
+            };
             let credential = match verified_route_credential(conn, &parsed).await {
                 Ok(c) => c,
                 Err(CliError::Domain(_)) => continue,

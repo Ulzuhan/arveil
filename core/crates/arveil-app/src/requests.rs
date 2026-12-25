@@ -208,7 +208,10 @@ pub(crate) async fn settle_in_person<C: MlsConfig>(
             let Some(route) = route_of_peer(peer) else {
                 continue;
             };
-            let parsed = parse_route(&route)?;
+            // A route stored by an older version may not be usable.
+            let Ok(parsed) = parse_route(&route) else {
+                continue;
+            };
             let credential = match verified_route_credential(conn, &parsed).await {
                 Ok(c) => c,
                 Err(CliError::Domain(_)) => continue,

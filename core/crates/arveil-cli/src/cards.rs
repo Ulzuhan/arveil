@@ -101,21 +101,55 @@ pub fn requests(data_dir: &Path) -> Result<(), CliError> {
 /// `arveil chat accept|decline --data-dir D <group-prefix>`.
 pub fn answer(data_dir: &Path, prefix: &str, accept: bool) -> Result<(), CliError> {
     let app = application(data_dir)?;
-    let prefix = prefix.trim().to_ascii_lowercase();
-    let matches: Vec<Vec<u8>> = app
+    let pending = app
         .conversations()
         .map_err(cli_error)?
         .into_iter()
-        .filter(|c| c.request.is_some() && hex::encode(&c.group_id).starts_with(&prefix))
+        .filter(|c| c.request.is_some())
         .map(|c| c.group_id)
         .collect();
-    let [group] = matches.as_slice() else {
-        return Err(CliError::Domain(format!(
-            "{} requests start with {prefix}",
-            matches.len()
-        )));
-    };
-    let result = app.answer_request(group, accept).map_err(cli_error)?;
+    let group = select_request(pending, prefix)?;
+    let result = app.answer_request(&group, accept).map_err(cli_error)?;
     render(result);
     Ok(())
+}
+
+/// The request whose full id is `prefix`, or the only one that starts so.
+fn select_request(pending: Vec<Vec<u8>>, prefix: &str) -> Result<Vec<u8>, CliError> {
+    let prefix = prefix.trim().to_ascii_lowercase();
+    let mut matches: Vec<_> = pending
+        .into_iter()
+        .filter(|id| hex::encode(id).starts_with(&prefix))
+        .collect();
+    let chosen = match matches.iter().position(|id| hex::encode(id) == prefix) {
+        Some(exact) => Some(exact),
+        None if matches.len() == 1 => Some(0),
+        None => None,
+    };
+    match chosen {
+        Some(i) => Ok(matches.swap_remove(i)),
+        None => Err(CliError::Domain(format!(
+            "{} requests start with {prefix}",
+            matches.len()
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_complete_id_answers_its_request_when_a_longer_one_starts_the_same() {
+        let short = vec![0xab; 4];
+        let long = vec![0xab; 5];
+        let pending = || vec![long.clone(), short.clone(), vec![0xcd; 4]];
+        assert_eq!(select_request(pending(), " ABABABAB ").unwrap(), short);
+        assert_eq!(select_request(pending(), "ababababab").unwrap(), long);
+        assert_eq!(select_request(pending(), "cd").unwrap(), vec![0xcd; 4]);
+        for refused in ["ab", "ababababa", "ef"] {
+            let found = select_request(pending(), refused);
+            assert_eq!(found.is_ok(), refused == "ababababa", "{refused}");
+        }
+    }
 }

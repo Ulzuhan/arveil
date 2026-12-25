@@ -58,12 +58,13 @@ class ChatProfile extends FakeProfile {
     eventCount: 0,
     unread: 0,
     lastActivity: 1790000000,
-    request: const RequestView(
-      from: 'a1a1a1a1a1',
-      name: 'Ana',
-      card: 'link',
-      cardAt: 1790000000,
-    ),
+    request: asked,
+  );
+  RequestView asked = const RequestView(
+    from: 'a1a1a1a1a1',
+    name: 'Ana',
+    card: 'link',
+    cardAt: 1790000000,
   );
   @override
   Future<void> answerRequest({
@@ -592,6 +593,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(profile.answers, [('cafe', true)]);
     expect(find.text('Solicitudes'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a request with a short identifier and no name is still shown', (
+    tester,
+  ) async {
+    final profile = ChatProfile()
+      ..asking = true
+      ..asked = const RequestView(card: 'none');
+    await open(tester, profile);
+    await tester.tap(find.byTooltip('Volver a conversaciones'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('cafe'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
