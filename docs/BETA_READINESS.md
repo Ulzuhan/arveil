@@ -15,7 +15,7 @@ Release and issue references reconciled November 3, 2026. The platform and chann
 | GitHub | Public prerelease, macOS ARM64 ZIP and Android ARM64 APK; uploaded hashes, build metadata and the signed announcement's sizes and hashes verified |
 | Google Play | Build 28, internal testing, available to internal testers on October 18; unreviewed, not production distribution |
 | Homebrew | Cask `0.1.0-beta.7,28` |
-| Signed announcement | Beta sequence 9 **expired November 16, 2026**; renewal pending in [#165](https://github.com/Ulzuhan/arveil/issues/165). The URL answers again and serves that file; only its date fails the daily check ([run, December 22](https://github.com/Ulzuhan/arveil/actions/runs/51101490962)). Until it is renewed, installed apps are offered no update |
+| Signed announcement | Beta sequence 10, **valid until February 24, 2027**, live since December 26 with the same packages as sequence 9 ([website change](https://github.com/Ulzuhan/kaicorplabs-landing/pull/30)). The signature, the links and both package hashes were checked on the public site. [#165](https://github.com/Ulzuhan/arveil/issues/165) stays open for the check on devices |
 | Compatible relay | `d2417aaf5243042f32e14005332cc13f80701ef2` (relay schema 7) deployed in the test environment since 2026-10-16; public Noise probe passed. Beta 7 needs schema 7; beta 6 clients also work with it |
 | Companion web | Guides and signed downloads at `fad9770`; Lighthouse passed on the Arveil pages |
 | ntfy | The self-hosted ntfy server, its proxy, tunnel route and DNS name were retired from the test environment on October 18 |
@@ -38,7 +38,7 @@ The maintainer answers for every date until someone else is named.
 
 | Date | What must be done |
 |---|---|
-| Now | Renew the announcement ([procedure](CLIENT_RELEASES.md#renew-the-offer-for-an-existing-build)), then record here its sequence, expiry and green run |
+| From January 25, 2027 | Renew the announcement ([procedure](CLIENT_RELEASES.md#renew-the-offer-for-an-existing-build)), then record here its sequence, expiry and green run. Installed apps stop accepting the current one on February 24 |
 | Every 30 days after that | Renew it again. An announcement lasts 60 days, which leaves 30 of margin |
 | After every signature | Update and [check the backup](CLIENT_RELEASES.md#back-up-the-signing-files) |
 | Once the website serves a new sequence | Raise `MIN_SEQUENCE` to it with a pull request. Any earlier, the daily check fails |

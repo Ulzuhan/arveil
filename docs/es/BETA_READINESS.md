@@ -15,7 +15,7 @@ La [beta 7 del cliente, 0.1.0+28](https://github.com/Ulzuhan/arveil/releases/tag
 | GitHub | Prerelease pública: ZIP macOS ARM64 y APK Android ARM64; sumas subidas, metadatos y tamaños y sumas del anuncio firmado comprobados |
 | Google Play | Build 28 en pruebas internas, disponible el 18 de octubre; sin revisar, no distribución de producción |
 | Homebrew | Cask `0.1.0-beta.7,28` |
-| Anuncio firmado | Canal beta, secuencia 9, **caducada el 16 de noviembre de 2026**; renovación pendiente en la [#165](https://github.com/Ulzuhan/arveil/issues/165). La URL vuelve a responder y sirve ese archivo; la comprobación diaria falla solo por la fecha ([ejecución del 22 de diciembre](https://github.com/Ulzuhan/arveil/actions/runs/51101490962)). Hasta que se renueve, las apps instaladas no reciben ninguna oferta |
+| Anuncio firmado | Canal beta, secuencia 10, **vigente hasta el 24 de febrero de 2027**. La web la sirve desde el 26 de diciembre, con los mismos paquetes que la secuencia 9 ([cambio en la web](https://github.com/Ulzuhan/kaicorplabs-landing/pull/30)). En la web pública se comprobaron la firma, los enlaces y las sumas de los dos paquetes. La [#165](https://github.com/Ulzuhan/arveil/issues/165) sigue abierta por la comprobación en dispositivos |
 | Relay compatible | `d2417aaf5243042f32e14005332cc13f80701ef2` (esquema 7 del relay) desplegado en el entorno de prueba desde el 16-10-2026; prueba Noise pública correcta. La beta 7 necesita el esquema 7; los clientes de la beta 6 también funcionan con él |
 | Web complementaria | Guías y descargas firmadas en `fad9770`; Lighthouse correcto en las páginas de Arveil |
 | ntfy | El servidor ntfy autoalojado, su proxy, la ruta del túnel y el nombre DNS se retiraron del entorno de prueba el 18 de octubre |
@@ -38,7 +38,7 @@ El mantenedor responde de todas las fechas mientras no se nombre a otra persona.
 
 | Fecha | Qué hay que haber hecho |
 |---|---|
-| Ahora | Renovar el anuncio ([procedimiento](CLIENT_RELEASES.md#renovar-la-oferta-de-una-build-publicada)) y anotar aquí su secuencia, su caducidad y la ejecución en verde |
+| Desde el 25 de enero de 2027 | Renovar el anuncio ([procedimiento](CLIENT_RELEASES.md#renovar-la-oferta-de-una-build-publicada)) y anotar aquí su secuencia, su caducidad y la ejecución en verde. Las apps instaladas dejan de aceptar el actual el 24 de febrero |
 | Cada 30 días a partir de entonces | Renovarlo de nuevo. Un anuncio dura 60 días, así que quedan 30 de margen |
 | Después de cada firma | Actualizar y [comprobar la copia](CLIENT_RELEASES.md#copiar-los-archivos-de-firma) |
 | Cuando la web sirva una secuencia nueva | Subir `MIN_SEQUENCE` a esa secuencia con un PR. Antes, la comprobación diaria fallaría |
