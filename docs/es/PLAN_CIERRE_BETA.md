@@ -19,7 +19,7 @@ El PR de Dependabot se integró en `51f6b2d` con sus comprobaciones en verde. El
 
 ## 1. Restablecer y verificar las actualizaciones de la beta
 
-El anuncio publicado es la secuencia 9, caducada el 16 de noviembre. La ruta vuelve a responder: el 22 de diciembre `/`, `/install/` y `/updates/clients-beta.json` devolvieron HTTP 200 y la comprobación falló solo por la fecha. La caducidad afecta a la oferta de actualización dentro de la app. [Ejecución](https://github.com/Ulzuhan/arveil/actions/runs/51101490962) · [Actualizaciones firmadas](CLIENT_UPDATES.md)
+El anuncio publicado es la secuencia 10, vigente hasta el 24 de febrero de 2027. Se renovó el 26 de diciembre con los mismos paquetes y la web ya lo sirve, así que los pasos 2 y 3 están hechos. La caducidad afecta a la oferta de actualización dentro de la app. [Cambio en la web](https://github.com/Ulzuhan/kaicorplabs-landing/pull/30) · [Actualizaciones firmadas](CLIENT_UPDATES.md)
 
 1. Antes de firmar, copiar las claves y el registro de secuencias fuera del equipo y comprobar que la copia se puede restaurar. [Copia de los archivos de firma](CLIENT_RELEASES.md#copiar-los-archivos-de-firma)
 2. Renovar con `scripts/release_clients.py renew`. El comando contrasta la respuesta pública, el registro, los paquetes y la release, y firma la secuencia siguiente por 60 días. La renovación de la misma build conserva los paquetes ya instalados. Si la ruta deja de responder, diagnosticarla primero con las cabeceras del actualizador.

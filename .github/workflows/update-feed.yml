@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 3
     env:
       # The last sequence the website serves; raise it once a new one is live.
-      MIN_SEQUENCE: 9
+      MIN_SEQUENCE: 10
     outputs:
       early: ${{ steps.early.outcome }}
     steps:

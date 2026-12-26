@@ -42,7 +42,8 @@ echo "--- M0.2: provisional probe"
 "$CLI" probe "$BOOTSTRAP"
 
 echo "--- M0.2: tampered realm id refused"
-TAMPERED="$(echo "$BOOTSTRAP" | awk -F: 'BEGIN{OFS=":"} {$3=substr($3,1,62)"ff"; print}')"
+# The id is random and can already end in "ff", so choose an ending it lacks.
+TAMPERED="$(echo "$BOOTSTRAP" | awk -F: 'BEGIN{OFS=":"} {$3=substr($3,1,62) (substr($3,63)=="ff" ? "00" : "ff"); print}')"
 if "$CLI" probe "$TAMPERED" >/dev/null 2>&1; then
   echo "probe with tampered realm id unexpectedly succeeded"; exit 1
 fi
