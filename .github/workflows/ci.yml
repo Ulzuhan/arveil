@@ -416,3 +416,23 @@ jobs:
       - name: Install sqlite3
         run: command -v sqlite3 || { sudo apt-get update && sudo apt-get install -y sqlite3; }
       - run: ./scripts/phase3b.sh
+
+  bench:
+    name: Multi-client bench (cuts, restored relay, lost devices)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+      - name: Install toolchain from rust-toolchain.toml
+        working-directory: core
+        run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+          shared-key: cli-debug
+          save-if: false
+      - run: make bench

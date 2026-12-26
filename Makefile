@@ -1,4 +1,4 @@
-.PHONY: build test lint fmt docs-serve docs-build hygiene hygiene-staged clean
+.PHONY: build test bench lint fmt docs-serve docs-build hygiene hygiene-staged clean
 
 build:
 	cd relay && go build -o bin/arveil-relay ./cmd/arveil-relay
@@ -7,6 +7,12 @@ build:
 test:
 	cd relay && go test ./...
 	cd core && cargo test --workspace
+
+# Several clients, a real relay and a network that is cut (scripts/bench).
+bench:
+	cd relay && go build -o bin/arveil-relay ./cmd/arveil-relay
+	cd core && cargo build --locked -p arveil-cli
+	python3 -m unittest discover -s scripts/bench -v
 
 lint:
 	cd relay && go vet ./...

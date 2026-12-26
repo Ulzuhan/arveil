@@ -29,6 +29,32 @@ In workflows, pin every action to a full commit SHA with its version as a
 comment (`uses: owner/action@<sha> # v1.2.3`); Dependabot keeps the pins
 current.
 
+### Scenarios with several clients
+
+`make bench` runs the scenarios of `scripts/bench`: real CLI profiles against a
+real relay, through a proxy that the test controls. It takes about half a
+minute once the programs are built, needs no tool but Python, and runs in CI.
+
+Add a scenario when a fault needs more than one client, a connection lost at a
+certain point, a relay that was stopped or restored, or different versions at
+the same time. Name it after what must happen. `Rig` in `rig.py` has the
+commands (enroll, link, send, sync, revoke, recover an identity); `cut_when`
+and `cut_after_accept` lose the connection, or kill the client, at an exact
+message instead of after some time; `Relay` stops, saves and goes back to a
+copy, fills a mailbox or lets its envelopes expire; `network.delay` and
+`network.traffic` slow the network down and count what crosses it.
+`self.paused(…)` tells whose conversation stopped, and fails if somebody wrote
+and was not read.
+`Rig(relay=…)` and `enroll(…, cli=…)` take other versions, and
+`ARVEIL_BENCH_RELAY` and `ARVEIL_BENCH_CLI` change the default ones.
+
+End each scenario with `self.expect(…)`. One that shows a known reliability
+fault may come before its fix, with `@pending("what is missing")`: it has to
+reach its final check and fail there. If it fails earlier, or passes, the bench
+is red, so the change that fixes the fault removes the mark. A scenario that
+shows how to misuse Arveil is not published before its fix; see
+[SECURITY.md](SECURITY.md).
+
 ## Dependencies
 
 `core/deny.toml` lists the licences and sources the Rust lockfile may use, and

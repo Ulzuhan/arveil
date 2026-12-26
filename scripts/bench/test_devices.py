@@ -1,0 +1,105 @@
+"""Losing or retiring a device does not break the conversations it was in."""
+import unittest
+
+from pending import pending
+from rig import RELAY, RigScenario
+
+PAUSED = "a conversation waits for its creator to remove the retired device by hand"
+
+
+class DevicesTest(RigScenario):
+    @pending("a device list already replaced by a newer one ends the sync")
+    def test_a_contact_hears_from_somebody_who_retired_two_devices(self):
+        phone, bob = self.rig.enroll("phone", "bob")
+        laptop, tablet = self.rig.link(phone, "laptop"), self.rig.link(phone, "tablet")
+        phone.start(bob)
+        bob.sync()
+        # Bob is away meanwhile. He will learn the last list from the relay
+        # first, and then find both in the conversation.
+        phone.revoke(laptop)
+        phone.revoke(tablet)
+        phone.send("still here")
+        self.expect(bob.sync().messages == ["still here"], "bob did not get the message")
+
+    @pending(PAUSED)
+    def test_a_conversation_of_two_goes_on_after_one_retires_a_device(self):
+        phone, bob = self.rig.enroll("phone", "bob")
+        laptop = self.rig.link(phone, "laptop")
+        bob.start(phone, laptop)
+        phone.sync(), laptop.sync()
+        phone.revoke(laptop)
+        paused = self.paused(bob, phone)
+        self.expect(not paused, paused)
+
+    @pending(PAUSED)
+    def test_a_conversation_of_three_goes_on_after_its_creator_is_retired(self):
+        phone, bob, carol = self.rig.enroll("phone", "bob", "carol")
+        laptop = self.rig.link(phone, "laptop")
+        laptop.start(bob, carol, phone)
+        for person in (bob, carol, phone):
+            person.sync()
+        phone.revoke(laptop)
+        paused = self.paused(bob, carol, phone)
+        self.expect(not paused, paused)
+
+    def lose_two_devices(self, between):
+        """Bob, who created the conversation, loses his device, and then the
+        phone retires the laptop. The phone is next to make changes, and one
+        change has to remove both."""
+        phone, bob, carol = self.rig.enroll("phone", "bob", "carol")
+        laptop = self.rig.link(phone, "laptop")
+        bob.start(phone, laptop, carol)
+        for person in (phone, laptop, carol):
+            person.sync()
+        self.rig.recover(bob, "bob-again")
+        between(phone)
+        phone.revoke(laptop, ok=None)
+        paused = self.paused(phone, carol)
+        self.expect(not paused, paused)
+        self.expect(not laptop.sync(ok=None).ok, "the relay still serves the retired device")
+
+    @pending("a group change removes only one of the retired devices")
+    def test_losing_two_devices_does_not_stop_the_rest(self):
+        self.lose_two_devices(between=lambda phone: phone.sync())
+
+    @pending("a group change removes only one of the retired devices")
+    def test_losing_two_devices_at_once_does_not_stop_the_rest(self):
+        # The phone learns that bob lost his when it has to remove the laptop.
+        self.lose_two_devices(between=lambda phone: None)
+
+    @pending(PAUSED)
+    def test_a_cut_before_reading_the_mailbox_does_not_split_the_group(self):
+        laptop, bob, carol, dave = self.rig.enroll("laptop", "bob", "carol", "dave")
+        phone = self.rig.link(laptop, "phone")
+        phone.start(bob, carol)
+        for person in (bob, carol, phone):
+            person.sync()
+        # The last change made by the phone is still unread when its owner
+        # retires it, and bob is next to make changes.
+        phone.add(dave)
+        laptop.revoke(phone)
+
+        def list_learned(_):
+            return bob.query("SELECT 1 FROM peers WHERE device_id = ? AND revoked = 1", bytes.fromhex(phone.device))
+
+        waiting = bob.waiting
+        self.rig.cut_when(list_learned, bob, "chat", "sync", RELAY)
+        self.assertEqual(bob.waiting, waiting, "bob read his mailbox before the cut")
+        for person in (bob, carol, dave):
+            person.sync()
+        paused = self.paused(bob, carol, dave)
+        self.expect(not paused, paused)
+
+    @pending("sending does not explain that nobody is left")
+    def test_writing_to_somebody_who_lost_their_only_device_explains_it(self):
+        alice, bob = self.rig.enroll("alice", "bob")
+        alice.start(bob)
+        bob.sync()
+        self.rig.recover(bob, "bob-again")
+        alice.sync()
+        answer = alice.send("hello", ok=None)
+        self.expect(not answer.ok and "nobody" in answer.text, answer.shown)
+
+
+if __name__ == "__main__":
+    unittest.main()
