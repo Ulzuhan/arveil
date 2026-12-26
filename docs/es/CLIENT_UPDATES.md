@@ -235,7 +235,7 @@ manifiesto por separado de cualquier realm personal.
 
 Si Browser Integrity Check de Cloudflare rechaza el perfil de cabeceras del
 actualizador, aplica la
-[excepción de ruta exacta y su procedimiento de reactivación](TUNNEL.md#browser-integrity-check-excepcion-y-vuelta-atras).
+[excepción de ruta exacta y su procedimiento de reactivación](TUNNEL.md#browser-integrity-check-excepción-y-vuelta-atrás).
 Guarda el ID real de la regla, su alcance, la aprobación y el historial de
 reversiones en notas privadas de operación. Volver a activar BIC puede bloquear
 de nuevo las comprobaciones de actualizaciones; la app debe seguir rechazando

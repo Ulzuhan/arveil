@@ -164,7 +164,7 @@ antes del cambio.
    desafíos JavaScript y los CAPTCHA. La autenticación Noise y por invitación
    de Arveil sigue siendo obligatoria. Si Browser Integrity Check bloquea a los
    clientes nativos, aplica la
-   [excepción acotada y su procedimiento de vuelta atrás](#browser-integrity-check-excepcion-y-vuelta-atras)
+   [excepción acotada y su procedimiento de vuelta atrás](#browser-integrity-check-excepción-y-vuelta-atrás)
    que se describen abajo. No debilites las protecciones de servicios no
    relacionados.
 6. Desde fuera de la tailnet, completa un alta real de Arveil con una invitación
@@ -235,7 +235,7 @@ Para volver atrás, restaura `.container.previous` y reinicia el servicio del
 realm. Si el relay nuevo migró su base de datos, sigue además el
 [procedimiento de copia y vuelta atrás](../PODMAN.md#updates-backups-and-rollback).
 
-## Browser Integrity Check: excepción y vuelta atrás {#browser-integrity-check-excepcion-y-vuelta-atras}
+## Browser Integrity Check: excepción y vuelta atrás
 
 [Browser Integrity Check (BIC)](https://developers.cloudflare.com/waf/tools/browser-integrity-check/)
 de Cloudflare usa las cabeceras HTTP, incluido el User-Agent, para rechazar

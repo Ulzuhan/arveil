@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
-      # The last sequence published; raise it after every signature.
+      # The last sequence the website serves; raise it once a new one is live.
       MIN_SEQUENCE: 9
     outputs:
       early: ${{ steps.early.outcome }}

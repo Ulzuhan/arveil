@@ -147,19 +147,46 @@ están compilados y probados, sin volver a compilarlos.
 **`publish`** solo hace pública la release cuando todo lo que necesita está en su
 sitio, porque después no se puede cambiar. En este orden:
 - comprueba que el borrador conserva exactamente los bytes preparados;
-- comprueba que las copias de la web y del tap están limpias y al día, y que la secuencia siguiente supera a la que sirve la web;
+- comprueba que la copia del tap está limpia y al día, y que la secuencia siguiente supera a la del repositorio de la web;
 - te pide teclear el tag;
 - firma el anuncio con la secuencia siguiente, para lo que pide la contraseña de la clave de actualizaciones, o reutiliza el de una ejecución anterior si le quedan al menos 30 días;
 - adjunta el anuncio al borrador, vuelve a comprobar todos los archivos y publica la release.
 
 Después:
-- copia el anuncio a la web y regenera sus enlaces de descarga y las redirecciones fijas `/download/…`;
-- sube y despliega la web, y comprueba que sirve el anuncio nuevo y las redirecciones;
-- pasa Lighthouse;
-- actualiza el cask de Homebrew.
+- actualiza el cask de Homebrew;
+- abre un pull request en el repositorio de la web, como se explica abajo.
 
-Si la release ya es pública y su anuncio caducó antes de actualizar la web,
-`publish` firma una secuencia nueva solo para la web.
+Si la release ya es pública y su anuncio ha caducado o le quedan 7 días o menos,
+`publish` firma una secuencia nueva solo para la web: sus comprobaciones
+rechazarían el anterior.
+
+### El pull request de la web
+
+La web despliega sus propias versiones, así que ni `publish` ni `renew` escriben
+en su rama principal ni en su servidor. Trabajan en un clon temporal, con Node y
+npm instalados, y no tocan ninguna copia de la web en este equipo. La compilación de la web se
+ejecuta en el equipo de firma, así que su rama principal debe ser código de
+confianza. El pull request lleva el anuncio firmado, las redirecciones fijas `/download/…` con las reglas que las
+prueban y las páginas que la propia web genera a partir de él.
+
+1. Fusiona el pull request cuando pasen sus comprobaciones.
+2. Publica una versión de la web, como explica su README.
+3. Repite la misma orden. Comprueba que la web pública sirve el anuncio y que
+   sus enlaces de descarga llevan a la release.
+
+Mientras tanto, si repites la orden encuentra el pull request abierto en vez de
+abrir otro. Si hubo que firmar otra vez el anuncio porque esperó demasiado, abre
+un pull request nuevo e indica cuál hay que cerrar. Si la web ha cambiado y el
+pull request tiene conflictos, borra su rama y repite la orden.
+
+Un error HTTP distinto de 404 no se arregla con otra versión de la web: comprueba
+[cómo trata la entrada de la web las peticiones del actualizador](TUNNEL.md#browser-integrity-check-excepción-y-vuelta-atrás).
+
+Estos repositorios son públicos, así que los commits usan la dirección fijada en
+esta copia con `git config --local user.email`. Si no hay ninguna, las órdenes se
+detienen antes de firmar.
+
+### Configuración del operador
 
 La configuración del operador vive en `.local/release.json`, ignorado por Git.
 Las secciones de la web y del tap son opcionales:
@@ -169,11 +196,7 @@ Las secciones de la web y del tap son opcionales:
   "signing_config": ".local/signing/android-signing.json",
   "update_config": ".local/distribution.json",
   "update_key": ".local/update-signing/update.pem",
-  "web": {"repo": "<copia de la web>", "site": "https://<sitio>",
-          "ssh": "<usuario@host>", "known_hosts": "<claves de host fijadas>",
-          "dir": "<copia en el host>", "container": "<contenedor nginx>",
-          "updates": "<directorio del anuncio en la copia>",
-          "generator": "<herramienta de enlaces de descarga del sitio>"},
+  "web": {"repo": "<propietario/nombre de la web en GitHub>", "site": "https://<sitio>"},
   "tap": {"repo": "<copia del tap de Homebrew>", "cask": "Casks/arveil.rb"}
 }
 ```
@@ -182,9 +205,21 @@ Las secciones siguientes describen los mismos pasos a mano.
 
 ### Renovar la oferta de una build publicada
 
-Ejecuta `python3 scripts/release_clients.py renew --tag clients-v0.1.0-beta.7` en el equipo de firma con el registro de secuencias. El comando usa los paquetes de `dist/` y las notas de `.local/releases/`. Si ya no están, descarga los archivos publicados y solo los acepta si coinciden con la oferta firmada y con la release. Un paquete local que no coincide con sus sumas detiene la renovación. El comando comprueba los artefactos y la oferta del repositorio web. Cuando quedan 30 días de vigencia o menos, o después de caducar, firma la secuencia siguiente, válida durante 60 días, con la clave configurada. Si la URL pública devuelve HTTP 404, el comando puede reponer un anuncio vigente o renovar uno próximo a caducar usando la revisión web contrastada con el registro de firmas. Otro cuerpo de respuesta o un error HTTP inesperado detiene una firma nueva. Tras el despliegue, comprobar de nuevo la URL desde la build publicada. La frase de paso se introduce en el terminal. Al reintentar se reutiliza el recibo firmado. La release inmutable de GitHub conserva su adjunto original. El repositorio web guarda el recibo por secuencia y publica los mismos bytes en la ruta estable del canal. El workflow `Beta update feed` comprueba diariamente la firma y la vigencia desde la distribución fijada en la build 28. Abre la issue «Renew the signed update announcement» cuando quedan 21 días, se pone en rojo con 7 y cierra la issue cuando el anuncio vuelve a estar vigente. GitHub detiene los workflows programados tras 60 días sin actividad en el repositorio, así que apunta también la fecha en un calendario.
+Ejecútalo en el equipo de firma, en la copia cuya carpeta `.local/` tiene la configuración y el registro de secuencias:
 
-Después de cada firma, abre un PR que suba `MIN_SEQUENCE`, en `.github/workflows/update-feed.yml`, a la secuencia recién publicada. El tag de referencia y el SHA-256 de su `BUILD-android.json` identifican la URL de actualizaciones, la clave pública y el canal. Cámbialos solo si cambia alguna de esas tres cosas en una build publicada. El hash se escribe a mano a propósito, porque detecta un archivo sustituido.
+```sh
+python3 scripts/release_clients.py renew --tag clients-v0.1.0-beta.7
+```
+
+El comando usa los paquetes de `dist/` y las notas de `.local/releases/`. Si ya no están, descarga los archivos publicados y solo los acepta si coinciden con la oferta firmada y con la release. Un paquete local que no coincide con sus sumas detiene la renovación.
+
+Contrasta los artefactos publicados y la oferta del repositorio de la web con el registro de firmas. Cuando quedan 30 días de vigencia o menos, o después de caducar, firma la secuencia siguiente, válida durante 60 días, y pide en el terminal la frase de paso de la clave de actualizaciones. Un anuncio público que el registro no conoce, o un error HTTP distinto de 404, detiene una firma nueva. Después pregunta antes de abrir [el pull request de la web](#el-pull-request-de-la-web); `--yes` omite esa pregunta.
+
+Al reintentar se reutiliza el recibo firmado mientras le queden más de 30 días. La release inmutable de GitHub conserva su adjunto original. Cuando la web pública sirva la renovación, busca actualizaciones desde la build publicada.
+
+El workflow `Beta update feed` comprueba diariamente la firma y la vigencia desde la distribución fijada en la build 28. Abre la issue «Renew the signed update announcement» cuando quedan 21 días, se pone en rojo con 7 y cierra la issue cuando el anuncio vuelve a estar vigente. GitHub detiene los workflows programados tras 60 días sin actividad en el repositorio, así que apunta también la fecha en un calendario.
+
+Cuando la web pública sirva una secuencia nueva, abre un PR que suba `MIN_SEQUENCE`, en `.github/workflows/update-feed.yml`, a esa secuencia. El tag de referencia y el SHA-256 de su `BUILD-android.json` identifican la URL de actualizaciones, la clave pública y el canal. Cámbialos solo si cambia alguna de esas tres cosas en una build publicada. El hash se escribe a mano a propósito, porque detecta un archivo sustituido.
 
 ## Copiar los archivos de firma
 
