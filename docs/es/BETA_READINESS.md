@@ -40,7 +40,8 @@ El mantenedor responde de todas las fechas mientras no se nombre a otra persona.
 |---|---|
 | Ahora | Renovar el anuncio ([procedimiento](CLIENT_RELEASES.md#renovar-la-oferta-de-una-build-publicada)) y anotar aquí su secuencia, su caducidad y la ejecución en verde |
 | Cada 30 días a partir de entonces | Renovarlo de nuevo. Un anuncio dura 60 días, así que quedan 30 de margen |
-| Después de cada firma | Subir `MIN_SEQUENCE` con un PR, y actualizar y [comprobar la copia](CLIENT_RELEASES.md#copiar-los-archivos-de-firma) |
+| Después de cada firma | Actualizar y [comprobar la copia](CLIENT_RELEASES.md#copiar-los-archivos-de-firma) |
+| Cuando la web sirva una secuencia nueva | Subir `MIN_SEQUENCE` a esa secuencia con un PR. Antes, la comprobación diaria fallaría |
 | 27 de enero de 2027 | Comprobar que `Beta update feed` sigue activo. GitHub desactiva los workflows programados 60 días después del último commit de `main`, ahora el 28 de noviembre; cada commit integrado mueve la fecha. Para activarlo: `gh workflow enable update-feed.yml` |
 | 30 de abril de 2027 | Un relay y un cliente que renuevan el acceso antes de que caduque están publicados e instalados. Las capacidades duran 365 días y todavía no se renuevan ([fase 3b](PHASE3B.md)), y cada persona actualiza a mano |
 

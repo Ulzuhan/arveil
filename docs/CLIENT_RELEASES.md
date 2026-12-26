@@ -150,19 +150,47 @@ already built and tested, without rebuilding them.
 **`publish`** makes the release public only when everything it needs is in place,
 because it cannot be changed afterwards. In this order, it:
 - checks that the draft still holds exactly the staged bytes;
-- checks that the website and tap checkouts are clean and up to date, and that the next sequence is higher than the one the website serves;
+- checks that the tap checkout is clean and up to date, and that the next sequence is higher than the one in the website's repository;
 - asks you to type the tag;
 - signs the announcement with the next sequence, which asks for the update key's passphrase, or reuses the one from an earlier run if it has at least 30 days left;
 - attaches the announcement to the draft, checks every file again and publishes the release.
 
 After that it:
-- copies the announcement to the website and regenerates its download links and fixed `/download/…` redirects;
-- pushes and deploys the website, then checks that it serves the new announcement and redirects;
-- runs Lighthouse;
-- bumps the Homebrew cask.
+- bumps the Homebrew cask;
+- opens a pull request on the website's repository, as described below.
 
-If the release is already public and its announcement expired before the website
-was updated, `publish` signs a new sequence for the website only.
+If the release is already public and its announcement has expired or has 7 days
+or fewer left, `publish` signs a new sequence for the website only: the
+website's checks would refuse the old one.
+
+### The website's pull request
+
+The website deploys its own releases, so neither `publish` nor `renew` writes to
+its main branch or its server. They work on a temporary clone, with Node and npm
+installed, and touch no website checkout on this machine. The website's build
+runs on the signing machine, so its main branch must be code you trust. The pull
+request holds the signed announcement, the fixed `/download/…` redirects with the rules
+that test them, and the pages that the website's own build makes from it.
+
+1. Merge the pull request once its checks pass.
+2. Publish a release of the website, as its README explains.
+3. Run the same command again. It checks that the live site serves the
+   announcement and that its download links lead to the release.
+
+Until then, running the command again finds the open pull request instead of
+opening another. If the announcement had to be signed again because it waited
+too long, the command opens a new pull request and names the one to close. If
+the website changed meanwhile and the pull request has conflicts, delete its
+branch and run the command again.
+
+An HTTP error other than 404 is not cured by another website release: check
+[how the front end treats the updater's requests](TUNNEL.md#browser-integrity-check).
+
+These repositories are public, so the commits use the address set for this
+checkout with `git config --local user.email`. Without one, the commands stop
+before signing.
+
+### Operator settings
 
 The operator settings live in the ignored `.local/release.json`. The website
 and tap sections are optional:
@@ -172,11 +200,7 @@ and tap sections are optional:
   "signing_config": ".local/signing/android-signing.json",
   "update_config": ".local/distribution.json",
   "update_key": ".local/update-signing/update.pem",
-  "web": {"repo": "<website checkout>", "site": "https://<site>",
-          "ssh": "<user@host>", "known_hosts": "<pinned host keys>",
-          "dir": "<checkout on the host>", "container": "<nginx container>",
-          "updates": "<announcement directory in the checkout>",
-          "generator": "<the site's download-link tool>"},
+  "web": {"repo": "<owner/name of the website on GitHub>", "site": "https://<site>"},
   "tap": {"repo": "<homebrew tap checkout>", "cask": "Casks/arveil.rb"}
 }
 ```
@@ -185,9 +209,21 @@ The sections below describe the same steps by hand.
 
 ### Renew the offer for an existing build
 
-Run `python3 scripts/release_clients.py renew --tag clients-v0.1.0-beta.7` on the signing machine with the channel ledger. The command uses the packages in `dist/` and the release notes in `.local/releases/`. If they are gone, it downloads the published files and accepts them only if they match the signed offer and the release. A local package that no longer matches its checksums stops the renewal. The command checks the published artifacts and the website's current offer. With 30 days of validity left or fewer, or after expiry, it signs a new sequence, valid for 60 days, with the configured key. If the live URL returns HTTP 404, the command can restore a valid offer or renew an expiring one using the web revision verified against the signing ledger. A different response body or an unexpected HTTP error stops a new signature. After deployment, check the live URL again from the published build. Enter the passphrase on the terminal. A retry reuses the signed receipt. A published immutable GitHub release keeps its original attachment. The web repository stores the renewal as both a sequence-named JSON file and the live channel file. The `Beta update feed` workflow checks the public signature and remaining lifetime daily using the distribution pinned in build 28. It opens the issue "Renew the signed update announcement" when 21 days are left, turns red with 7, and closes the issue once the announcement is valid again. GitHub stops scheduled workflows after 60 days without activity in the repository, so keep the date in a calendar too.
+Run this on the signing machine, in the checkout whose `.local/` folder has the settings and the channel ledger:
 
-After each signature, open a pull request that raises `MIN_SEQUENCE` in `.github/workflows/update-feed.yml` to the sequence just published. The reference tag and the SHA-256 of its `BUILD-android.json` identify the update URL, public key and channel. Change them only when one of those three changes in a published build. The hash is written by hand on purpose, because it detects a replaced file.
+```sh
+python3 scripts/release_clients.py renew --tag clients-v0.1.0-beta.7
+```
+
+The command uses the packages in `dist/` and the release notes in `.local/releases/`. If they are gone, it downloads the published files and accepts them only if they match the signed offer and the release. A local package that no longer matches its checksums stops the renewal.
+
+It checks the published artifacts and the offer in the website's repository against the signing ledger. With 30 days of validity left or fewer, or after expiry, it signs a new sequence, valid for 60 days, and asks for the update key's passphrase on the terminal. A live announcement that the ledger does not know, or an HTTP error other than 404, stops a new signature. Then it asks before opening [the website's pull request](#the-websites-pull-request); `--yes` skips that question.
+
+A retry reuses the signed receipt while it has more than 30 days left. A published immutable GitHub release keeps its original attachment. Once the live site serves the renewal, check for updates from the published build.
+
+The `Beta update feed` workflow checks the public signature and remaining lifetime daily using the distribution pinned in build 28. It opens the issue "Renew the signed update announcement" when 21 days are left, turns red with 7, and closes the issue once the announcement is valid again. GitHub stops scheduled workflows after 60 days without activity in the repository, so keep the date in a calendar too.
+
+Once the live site serves a new sequence, open a pull request that raises `MIN_SEQUENCE` in `.github/workflows/update-feed.yml` to it. The reference tag and the SHA-256 of its `BUILD-android.json` identify the update URL, public key and channel. Change them only when one of those three changes in a published build. The hash is written by hand on purpose, because it detects a replaced file.
 
 ## Back up the signing files
 

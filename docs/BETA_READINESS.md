@@ -40,7 +40,8 @@ The maintainer answers for every date until someone else is named.
 |---|---|
 | Now | Renew the announcement ([procedure](CLIENT_RELEASES.md#renew-the-offer-for-an-existing-build)), then record here its sequence, expiry and green run |
 | Every 30 days after that | Renew it again. An announcement lasts 60 days, which leaves 30 of margin |
-| After every signature | Raise `MIN_SEQUENCE` with a pull request, and update and [check the backup](CLIENT_RELEASES.md#back-up-the-signing-files) |
+| After every signature | Update and [check the backup](CLIENT_RELEASES.md#back-up-the-signing-files) |
+| Once the website serves a new sequence | Raise `MIN_SEQUENCE` to it with a pull request. Any earlier, the daily check fails |
 | January 27, 2027 | Check that `Beta update feed` is still active. GitHub disables scheduled workflows 60 days after the last commit to `main`, now November 28; each merged commit moves the date. To enable it: `gh workflow enable update-feed.yml` |
 | April 30, 2027 | A relay and a client that renew access before it expires are released and installed. Capabilities last 365 days and are not renewed yet ([phase 3b](PHASE3B.md)), and each person updates by hand |
 

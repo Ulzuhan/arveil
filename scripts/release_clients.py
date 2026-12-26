@@ -5,11 +5,13 @@
            stages them and creates a draft prerelease on GitHub. Nothing is
            public or signed yet.
   publish  checks the draft against the staged files, signs the update
-           announcement, attaches it and publishes the release. Then it puts
-           the announcement and the download links on the website, deploys it
-           and bumps the Homebrew cask.
+           announcement, attaches it and publishes the release. Then it
+           bumps the Homebrew cask and proposes the announcement and the
+           download links to the website in a pull request.
 
-renew signs the current offer again before it expires, and doctor checks the
+renew signs the current offer again before it expires and proposes it the same
+way. The website deploys its own releases: once it has one with the
+announcement, run the command again to check the live site. doctor checks the
 signing files and their backup.
 
 These commands can be run again after a failure: finished steps are checked,
@@ -52,6 +54,10 @@ VALID_DAYS = 60
 RENEW_BEFORE = timedelta(days=30)
 # What a new release's announcement must still have left when it becomes public.
 MIN_VALIDITY = timedelta(days=30)
+# The website's CI refuses a new announcement with less than this left.
+SITE_VALIDITY = timedelta(days=7)
+# Files of the website that name the packages, beside its generated pages.
+SITE_LINKS = ("nginx/arveil/descargas.conf", "tests/rules.tsv")
 # The website's front end refuses Python's default User-Agent with a 403.
 AGENT = {"User-Agent": "arveil-release-check"}
 
@@ -60,7 +66,11 @@ class ReleaseError(Exception):
     pass
 
 
-class AnnouncementMissing(ReleaseError):
+class SiteOutdated(ReleaseError):
+    """The live site works, but it does not have this release."""
+
+
+class AnnouncementMissing(SiteOutdated):
     """The client's public URL returned HTTP 404."""
 
 
@@ -126,14 +136,10 @@ def load_config(path=CONFIG):
         for key in ("repo", "site"):
             if not isinstance(web.get(key), str):
                 raise ReleaseError(f".local/release.json web needs {key}.")
-        web["repo"] = local_path(web["repo"])
+        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", web["repo"]):
+            raise ReleaseError(".local/release.json web repo must be the website's repository on GitHub, as owner/name.")
         if not re.fullmatch(r"https://[a-z0-9.-]+", web["site"]):
             raise ReleaseError("web site must be an https:// origin without a path.")
-        if web.get("ssh") is not None:
-            for key in ("known_hosts", "dir", "container"):
-                if not isinstance(web.get(key), str):
-                    raise ReleaseError(f".local/release.json web needs {key} to deploy.")
-            web["known_hosts"] = local_path(web["known_hosts"])
     if tap is not None:
         if not isinstance(tap.get("repo"), str) or not isinstance(tap.get("cask"), str):
             raise ReleaseError(".local/release.json tap needs repo and cask.")
@@ -511,13 +517,16 @@ def places_ready(config, channel, sequence):
     the website's announcement will accept [sequence]."""
     web, tap = config.get("web"), config.get("tap")
     if web:
-        git_ready(web["repo"])
-        current = web["repo"] / web.get("updates", "arveil/updates") / f"clients-{channel}.json"
-        if current.exists() and feed_payload(current, channel)["sequence"] >= sequence:
-            raise ReleaseError(f"The website already serves sequence {sequence} or a newer one; "
-                               "restore the sequence ledger before publishing.")
+        with tempfile.TemporaryDirectory(prefix="arveil-website-") as temporary:
+            newer_than_site(site_feed(clone_site(web, Path(temporary)), channel), channel, sequence)
     if tap:
         git_ready(tap["repo"])
+
+
+def newer_than_site(published, channel, sequence):
+    if feed_payload(published, channel)["sequence"] >= sequence:
+        raise ReleaseError(f"The website already has sequence {sequence} or a newer one; "
+                           "restore the sequence ledger before publishing.")
 
 
 def attach(item, tag, feed, channel):
@@ -532,6 +541,8 @@ def attach(item, tag, feed, channel):
 
 def publish(args):
     config = load_config()
+    if config.get("web") or config.get("tap"):
+        public_identity()
     version, label = parse_tag(args.tag)
     distribution, channel = update_config(config)
     repo = repository()
@@ -585,17 +596,20 @@ def publish(args):
         feed, payload = recorded_offer(entries, channel, build, repo, args.tag, packages, feeds, renewals)
         if feed is None:
             raise ReleaseError("The ledger has no announcement for this build; restore it from a backup.")
-        if remaining(payload) <= timedelta(0):
+        if remaining(payload) <= SITE_VALIDITY:
             # The immutable release keeps its own announcement; the website serves this one.
+            places_ready(config, channel, entries[-1]["sequence"] + 1)
             feed = sign_next(config, channel, args.tag, repo, packages, entries, renewals)
     print(f"Published {item['html_url']}")
 
-    web = config.get("web")
-    if web:
-        publish_web(web, feed, channel, label, repo, args.tag, packages, archive=feed.parent == renewals)
+    # The cask only needs the public release. The website stops a repeated run
+    # until it has released the announcement, so it goes last.
     tap = config.get("tap")
     if tap:
         bump_cask(tap, args.tag, version, build, packages["macos"][0])
+    web = config.get("web")
+    if web:
+        publish_web(web, feed, channel, label, repo, args.tag, packages)
     print("Done.")
     reminders(feed_payload(feed, channel)["sequence"], f"{version}+{build}")
 
@@ -603,7 +617,8 @@ def publish(args):
 def reminders(sequence, version=None):
     """What is left once an announcement is on the website."""
     also = f" and version to {version} in clients/flutter/pubspec.yaml" if version else ""
-    print(f"Open a pull request that sets MIN_SEQUENCE to {sequence} in .github/workflows/update-feed.yml{also}.")
+    print("Once the website serves the announcement, open a pull request here that sets "
+          f"MIN_SEQUENCE to {sequence} in .github/workflows/update-feed.yml{also}.")
     print("If this run signed an announcement, the sequence ledger changed: update its backup, "
           "restore it elsewhere and run doctor --restored <folder>.")
 
@@ -723,30 +738,33 @@ def renew(args):
     web = config.get("web")
     if not web:
         raise ReleaseError("Renewal requires the website repository in the release configuration.")
-    origin = run(["git", "remote", "get-url", "origin"], cwd=web["repo"]).strip()
+    public_identity()
     with tempfile.TemporaryDirectory(prefix="arveil-renewal-") as temporary:
-        checkout = Path(temporary) / "website"
-        run(["git", "clone", "--quiet", "--branch", "main", "--single-branch", "--", origin, str(checkout)])
-        renew_current(config, dict(web, repo=checkout), args.tag, Path(temporary))
+        checkout = clone_site(web, Path(temporary))
+        renew_current(config, web, checkout, args.tag, Path(temporary), ask=not args.yes)
 
 
-def renew_current(config, web, tag, work):
-    """[work] is a private temporary directory; its owner deletes it."""
+def renew_current(config, web, checkout, tag, work, *, ask=False):
+    """[checkout] is the website's main branch and [work] a private temporary
+    directory; their owner deletes them."""
     distribution, channel = update_config(config)
     version, label = parse_tag(tag)
-    published = web["repo"] / web.get("updates", "arveil/updates") / f"clients-{channel}.json"
+    published = site_feed(checkout, channel)
     current = feed_payload(published, channel)
     entries = ledger(config, channel)
     known = {entry["sequence"]: entry for entry in entries}
     if known.get(current["sequence"], {}).get("manifest_sha256") != sha256(published):
         raise ReleaseError("The website announcement does not match the local signing ledger.")
     repo = repository()
+    build = current["platforms"]["android-arm64"]["build"]
+    if not current["platforms"]["android-arm64"]["url"].startswith(f"https://github.com/{repo}/releases/download/{tag}/"):
+        raise ReleaseError(f"The website's repository offers build {build}, which is not {tag}. Renew the release "
+                           f"it offers, or finish publishing {tag} first.")
     item = release(repo, tag)
     if not item or item.get("draft") or item.get("tag_name") != tag:
         raise ReleaseError("Renewal requires a published client release.")
     digests = {asset["name"]: asset.get("digest") for asset in item["assets"]}
     packages = {}
-    build = current["platforms"]["android-arm64"]["build"]
     for platform, suffix in PLATFORMS:
         offer = current["platforms"][f"{platform}-arm64"]
         directory = package_dir(version, build, platform)
@@ -773,35 +791,22 @@ def renew_current(config, web, tag, work):
         previous = feed_payload(candidate, channel)
         if previous["platforms"] != current["platforms"]:
             raise ReleaseError("The latest signed announcement offers a different release.")
-        if remaining(previous) > timedelta(0):
+        # One that waited too long for its pull request is signed again.
+        if remaining(previous) > RENEW_BEFORE:
             feed = candidate
     elif remaining(current) > RENEW_BEFORE:
-        try:
-            check_live(web["site"], channel, published, repo, tag, packages)
-        except AnnouncementMissing:
-            # Restore a still-valid ledger-verified offer without consuming a sequence.
-            with tempfile.TemporaryDirectory(prefix="arveil-feed-restore-") as temporary:
-                receipt = Path(temporary) / published.name
-                shutil.copyfile(published, receipt)
-                publish_web(web, receipt, channel, label, repo, tag, packages, archive=True)
-            return
-        except (ReleaseError, OSError):
-            # A previous push may have succeeded just before a deployment failed.
-            # Use a separate file: publish_web writes into the checkout.
-            feed = directory / f"clients-{channel}-{current['sequence']}.json"
-            if not feed.exists() or sha256(feed) != sha256(published):
-                raise
-        else:
-            print("The published announcement is current.")
-            return
+        check_released(web, channel, published, repo, tag, packages)
+        print("The published announcement is current.")
+        return
     if feed is None:
         try:
             live = fetch_live_manifest(distribution["ARVEIL_UPDATE_URL"])
         except AnnouncementMissing:
-            # The current web revision and both release artifacts were verified above.
+            # The website's main branch and both release artifacts were verified above.
             live = None
-        if live is not None and live != published.read_bytes():
-            raise ReleaseError("The public feed differs from the website revision; reconcile it before signing.")
+        # The live site can be a release behind its main branch.
+        if live is not None and hashlib.sha256(live).hexdigest() not in {e.get("manifest_sha256") for e in entries}:
+            raise ReleaseError("The local signing ledger does not know the public feed; reconcile it before signing.")
         sequence = latest["sequence"] + 1
         feed = directory / f"clients-{channel}-{sequence}.json"
         notes_file = RELEASES / f"{tag}-app-notes.txt"
@@ -814,8 +819,29 @@ def renew_current(config, web, tag, work):
     renewed = feed_payload(feed, channel)
     if renewed["platforms"] != current["platforms"]:
         raise ReleaseError("Renewal changed the offer for the published packages.")
-    publish_web(web, feed, channel, label, repo, tag, packages, archive=True)
+    publish_web(web, feed, channel, label, repo, tag, packages, ask=ask)
     reminders(renewed["sequence"])
+
+
+def public_identity():
+    """The name and address for commits in other repositories, which are public.
+    The address must be set for this checkout: the machine's may be private."""
+    try:
+        scope, _, email = run(["git", "config", "--show-scope", "--get", "user.email"]).strip().partition("\t")
+    except ReleaseError:
+        scope, email = "", ""
+    if scope not in ("local", "worktree") or not email:
+        raise ReleaseError("Set the public address for commits in this checkout first: "
+                           "git config --local user.email <address>.")
+    return run(["git", "config", "user.name"]).strip(), email
+
+
+def commit_as_here(repo, message):
+    """Commit in [repo] with this checkout's identity, whatever [repo] has."""
+    name, email = public_identity()
+    run(["git", "commit", "--quiet", "-m", message], cwd=repo,
+        env=dict(os.environ, GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email,
+                 GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email))
 
 
 def commit(repo, paths, message):
@@ -826,7 +852,7 @@ def commit(repo, paths, message):
     run(["git", "add", *paths], cwd=repo)
     changed = bool(run(["git", "status", "--porcelain"], cwd=repo).strip())
     if changed:
-        run(["git", "commit", "--quiet", "-m", message], cwd=repo)
+        commit_as_here(repo, message)
     run(["git", "fetch", "--quiet"], cwd=repo)
     if int(run(["git", "rev-list", "--count", "@{upstream}..HEAD"], cwd=repo)):
         run(["git", "push", "--quiet"], cwd=repo)
@@ -837,46 +863,115 @@ def commit(repo, paths, message):
     return changed
 
 
-def publish_web(web, feed, channel, label, repo_name, tag, packages, *, archive=False):
-    repo = web["repo"]
-    git_ready(repo)
-    # Where the site keeps the announcement, and its tool that turns the
-    # announcement into download links; both belong to the website.
-    updates = web.get("updates", "arveil/updates")
-    target = repo / updates / f"clients-{channel}.json"
+def clone_site(web, folder):
+    """The website's main branch in [folder]; no checkout on this machine is touched."""
+    checkout = folder / "website"
+    run(["gh", "repo", "clone", web["repo"], str(checkout), "--",
+         "--quiet", "--depth", "1", "--branch", "main", "--single-branch"])
+    return checkout
+
+
+def site_feed(checkout, channel):
+    feed = checkout / f"arveil/updates/clients-{channel}.json"
+    if not feed.is_file():
+        raise ReleaseError(f"The website repository has no {feed.relative_to(checkout)}; "
+                           "check web repo in .local/release.json.")
+    return feed
+
+
+def publish_web(web, feed, channel, label, repo_name, tag, packages, *, ask=False):
+    """Propose [feed] to the website in a pull request. Once its main branch has
+    the announcement, check that the live site serves it.
+
+    An earlier run may have stopped after the push, so the branch and the pull
+    request are looked for before being created."""
     incoming = feed_payload(feed, channel)
-    if remaining(incoming) <= timedelta(0):
-        raise ReleaseError("The signed announcement has expired.")
-    if target.exists() and target.read_bytes() != feed.read_bytes():
-        if feed_payload(target, channel)["sequence"] >= incoming["sequence"]:
-            raise ReleaseError("The website already has this sequence or a newer one.")
-    if archive:
-        receipt = target.with_name(f"clients-{channel}-{incoming['sequence']}.json")
-        if receipt.exists() and receipt.read_bytes() != feed.read_bytes():
-            raise ReleaseError("A different renewal receipt already exists.")
-        shutil.copyfile(feed, receipt)
+    sequence, branch = incoming["sequence"], f"arveil/clients-{channel}-{incoming['sequence']}"
+    with tempfile.TemporaryDirectory(prefix="arveil-website-") as temporary:
+        checkout = clone_site(web, Path(temporary))
+        target = site_feed(checkout, channel)
+        if target.read_bytes() == feed.read_bytes():
+            check_released(web, channel, feed, repo_name, tag, packages)
+            return
+        current = feed_payload(target, channel)
+        newer_than_site(target, channel, sequence)
+        if remaining(incoming) <= SITE_VALIDITY:
+            raise ReleaseError("The signed announcement has expired or is about to.")
+        # A fork can use the same branch names, so only the website's own branches count.
+        pulls = {pull["headRefName"]: pull["url"] for pull in json.loads(run(
+            ["gh", "pr", "list", "--repo", web["repo"], "--state", "open", "--limit", "100",
+             "--json", "url,headRefName,isCrossRepository"])) if not pull["isCrossRepository"]}
+        pull = pulls.get(branch)
+        pushed = bool(run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], cwd=checkout).strip())
+        if pushed:
+            run(["git", "fetch", "--quiet", "--depth", "1", "origin", f"refs/heads/{branch}"], cwd=checkout)
+            theirs = run(["git", "rev-parse", f"FETCH_HEAD:{target.relative_to(checkout)}"], cwd=checkout)
+            if theirs != run(["git", "hash-object", "--no-filters", str(feed.resolve())], cwd=checkout):
+                raise ReleaseError(f"The website's branch {branch} holds another announcement; "
+                                   "delete it, then run this again.")
+        if not pull:
+            if ask:
+                if not sys.stdin.isatty():
+                    raise ReleaseError("Confirm on a terminal, or pass --yes. The signed announcement is kept.")
+                question = f"Open a pull request on {web['repo']} with announcement {sequence}? [y/N] "
+                if input(question).strip().lower() not in ("y", "yes"):
+                    raise ReleaseError("No pull request was opened. The signed announcement is kept: "
+                                       "run this again to propose it.")
+            title = f"Arveil {label}: anuncio firmado {sequence}"
+            if not pushed:
+                update_site(checkout, target, feed, current, incoming)
+                run(["git", "switch", "--quiet", "-c", branch], cwd=checkout)
+                commit_as_here(checkout, title)
+                run(["git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"], cwd=checkout)
+            body = (f"Publica el anuncio firmado número {sequence} del canal {channel}, vigente hasta el "
+                    f"{incoming['expires'][:10]}, para [{tag}](https://github.com/{repo_name}/releases/tag/{tag}).\n\n"
+                    "Las páginas se han generado a partir del anuncio. Llega a la web con la siguiente versión de este "
+                    "repositorio.")
+            pull = run(["gh", "pr", "create", "--repo", web["repo"], "--base", "main", "--head", branch,
+                        "--title", title, "--body", body]).strip()
+    for head, url in sorted(pulls.items()):
+        if head != branch and head.startswith(f"arveil/clients-{channel}-"):
+            print(f"Close {url}: this announcement replaces it.")
+    print(f"Merge {pull} once its checks pass and publish a release of the website. "
+          "Then run this command again to check the live site.")
+
+
+def update_site(checkout, target, feed, current, incoming):
+    """Stage [feed] with the links and pages that the website makes from it."""
+    previous = checkout.parent / "previous.json"
+    shutil.copyfile(target, previous)
     shutil.copyfile(feed, target)
-    generator = web.get("generator", "tools/arveil-descargas.py")
-    if (repo / generator).is_file():
-        run([sys.executable, generator], cwd=repo)
-    changed = [path for path in (updates.split("/")[0], "nginx") if (repo / path).exists()]
-    commit(repo, changed, f"Arveil {label}: descargas y feed firmado")
-    if web.get("ssh"):
-        remote = (f"set -e; cd {web['dir']}; test -z \"$(git status --porcelain)\"; git pull --quiet --ff-only; "
-                  f"docker compose up -d --quiet-pull >/dev/null; "
-                  f"docker exec {web['container']} nginx -t -q; docker exec {web['container']} nginx -s reload")
-        run(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-             "-o", f"UserKnownHostsFile={web['known_hosts']}", web["ssh"], remote])
-        check_live(web["site"], channel, feed, repo_name, tag, packages)
-        lighthouse = f"cd {web['dir']} && tools/lighthouse.sh {web['site']}/ {web['site']}/es/"
-        try:
-            run(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                 "-o", f"UserKnownHostsFile={web['known_hosts']}", web["ssh"], lighthouse])
-            print("Lighthouse passed on the Arveil pages.")
-        except ReleaseError:
-            print("Warning: Lighthouse did not pass on the Arveil pages; review them.", file=sys.stderr)
-    else:
-        print("Website committed and pushed; deploy it yourself (no web ssh in .local/release.json).")
+    links = {offer[key]: incoming["platforms"][platform][key]
+             for platform, offer in current["platforms"].items() for key in ("url", "notes_url")}
+    for name in SITE_LINKS:
+        text = (checkout / name).read_text(encoding="utf-8")
+        for old, new in links.items():
+            if text.count(old) != 1:
+                raise ReleaseError(f"The website's {name} does not have exactly one link to {old}; "
+                                   "correct it there first.")
+            text = text.replace(old, new)
+        (checkout / name).write_text(text, encoding="utf-8")
+    # The website's own steps, as its README gives them. With KC_* set, its
+    # build would also write in other checkouts of this machine.
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("KC_")}
+    for step in (["npm", "ci", "--ignore-scripts"], ["npm", "run", "check:feed", "--", str(previous)],
+                 ["npm", "run", "build"]):
+        run(step, cwd=checkout / "navigation", capture=False, env=environment)
+    run(["git", "add", "--all"], cwd=checkout)
+    changed = run(["git", "diff", "--cached", "--name-only"], cwd=checkout).splitlines()
+    others = [name for name in changed if not name.startswith("arveil/") and name not in SITE_LINKS]
+    if others:
+        raise ReleaseError(f"The website's build also changed {', '.join(others[:3])}; "
+                           "bring its main branch up to date first.")
+
+
+def check_released(web, channel, feed, repo, tag, packages):
+    """The website's main branch has [feed]; the live site must serve it too."""
+    try:
+        check_live(web["site"], channel, feed, repo, tag, packages)
+    except SiteOutdated as error:
+        raise ReleaseError(f"{error} The website's main branch has the announcement: publish a release of the "
+                           "website, then run this again.") from None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -906,7 +1001,7 @@ def fetch_live_manifest(url):
 def check_live(site, channel, feed, repo, tag, packages):
     """The deployed feed is this one and /download/… point at this release."""
     if fetch_live_manifest(f"{site}/updates/clients-{channel}.json") != feed.read_bytes():
-        raise ReleaseError("The website does not serve the new announcement yet.")
+        raise SiteOutdated("The website does not serve the new announcement yet.")
     opener = urllib.request.build_opener(NoRedirect)
     base = f"https://github.com/{repo}/releases"
     expected = {"android": f"{base}/download/{tag}/{packages['android'][0].name}",
@@ -917,9 +1012,11 @@ def check_live(site, channel, feed, repo, tag, packages):
             opener.open(urllib.request.Request(f"{site}/download/{path}", headers=AGENT, method="HEAD"), timeout=20)
             location = None
         except urllib.error.HTTPError as error:
-            location = error.headers.get("Location") if error.code == 302 else None
+            if error.code not in (302, 404):
+                raise ReleaseError(f"{site}/download/{path} answered {error.code}.") from None
+            location = error.headers.get("Location")
         if location != url:
-            raise ReleaseError(f"{site}/download/{path} does not lead to this release.")
+            raise SiteOutdated(f"{site}/download/{path} does not lead to this release.")
     print(f"{site} serves the announcement and /download/android, /download/macos and /download/notes.")
 
 
@@ -955,8 +1052,9 @@ def main():
     first.set_defaults(action=prepare)
     renewal = commands.add_parser("renew", help="renew the current signed offer for an existing release")
     renewal.add_argument("--tag", required=True)
+    renewal.add_argument("--yes", action="store_true", help="open the website's pull request without asking")
     renewal.set_defaults(action=renew)
-    second = commands.add_parser("publish", help="sign the announcement and publish the draft, then the website and the cask")
+    second = commands.add_parser("publish", help="sign the announcement and publish the draft, then bump the cask and propose it to the website")
     second.add_argument("--tag", required=True)
     second.add_argument("--yes", action="store_true", help="do not ask to type the tag before publishing")
     second.set_defaults(action=publish)
