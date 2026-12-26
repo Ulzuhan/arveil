@@ -90,6 +90,23 @@ class DevicesTest(RigScenario):
         paused = self.paused(bob, carol, dave)
         self.expect(not paused, paused)
 
+    def test_a_wrong_mark_goes_away_with_the_next_sync(self):
+        alice, phone = self.rig.enroll("alice", "phone")
+        laptop = self.rig.link(phone, "laptop")
+        alice.start(phone, laptop)
+        phone.sync()
+        # The phone takes Alice's device, which coordinates, for a retired one.
+        phone.change("UPDATE peers SET revoked = 1 WHERE device_id = ?", bytes.fromhex(alice.device))
+        refused = phone.revoke(laptop, ok=None)
+        self.assertIn("revoked leaf 0", refused.text)
+        output = phone.sync(ok=None)
+        self.expect(output.ok, output.shown)
+        self.expect(not laptop.sync(ok=None).ok, "the relay still serves the retired device")
+        alice.sync()
+        alice.remove(laptop)
+        paused = self.paused(alice, phone)
+        self.expect(not paused, paused)
+
     @pending("sending does not explain that nobody is left")
     def test_writing_to_somebody_who_lost_their_only_device_explains_it(self):
         alice, bob = self.rig.enroll("alice", "bob")

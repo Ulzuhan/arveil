@@ -478,7 +478,12 @@ fn an_existing_profile_gains_the_indexes_and_keeps_its_version() {
     assert_eq!(version_of(&conn), 8, "an index is not a new schema version");
     assert_eq!(
         index_names(&conn),
-        ["events_by_group", "outbox_by_event", "outbox_sealed"]
+        [
+            "events_by_group",
+            "outbox_by_event",
+            "outbox_sealed",
+            "peers_by_credential"
+        ]
     );
     assert_eq!((count(&conn, "events"), count(&conn, "outbox")), (2, 1));
     let schema = schema_text(&conn);

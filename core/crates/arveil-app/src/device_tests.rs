@@ -369,7 +369,7 @@ fn invalid_revocations_and_failed_local_transaction_leave_no_partial_state() {
             .is_err()
     );
     assert_eq!(client.latest_manifest().unwrap(), before);
-    assert!(!client.device_revoked(&f.target).unwrap());
+    assert!(!client.leaf_revoked(&f.group, &f.target).unwrap());
     assert!(client.revocations().unwrap().is_empty());
     assert!(relay.probe.manifests.lock().unwrap().is_empty());
 }
@@ -430,7 +430,39 @@ fn a_stale_link_request_cannot_reauthorize_a_known_revoked_device() {
         Err(arveil_core::client::ClientError::RevokedDevice)
     ));
     assert_eq!(client.latest_manifest().unwrap(), before);
-    assert!(client.device_revoked(&f.target).unwrap());
+    assert!(client.leaf_revoked(&f.group, &f.target).unwrap());
     assert!(f.progress().relay_published);
     assert_eq!(relay.probe.manifests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn who_coordinates_a_conversation_does_not_depend_on_another_one() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let (s, engine) = session(&f.config).unwrap();
+    let group = engine.load_group(&f.group).unwrap();
+    let mark_me_in = |group_id: &[u8]| {
+        s.client
+            .conversation_save(&Conversation {
+                group_id: group_id.to_vec(),
+                creator: true,
+                peers: vec![Peer {
+                    identity: vec![20; 32],
+                    device_id: s.device.keys.device_id.to_vec(),
+                    credential_hash: vec![21; 32],
+                    root_public: vec![22; 32],
+                    mailbox: None,
+                    write_cap: None,
+                    hpke: None,
+                    revoked: true,
+                }],
+            })
+            .unwrap();
+    };
+    mark_me_in(&[30; 32]);
+    assert_eq!(committer_leaf(&s, &group), Some(0));
+    assert!(i_am_committer(&s, &group));
+    // In this one, the next device takes over.
+    mark_me_in(&f.group);
+    assert_eq!(committer_leaf(&s, &group), Some(1));
 }

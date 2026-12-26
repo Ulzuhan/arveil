@@ -71,6 +71,10 @@ class Profile:
 
     # A route is arveil-route:v1:identity:device:credential:root:mailbox:…
     @property
+    def identity(self):
+        return bytes.fromhex(self.route.split(":")[2])
+
+    @property
     def device(self):
         return self.route.split(":")[3]
 
@@ -104,10 +108,10 @@ class Profile:
             raise RuntimeError(f"{self.name}: '{words_shown(words)}' failed:\n{output.shown}")
         return output
 
-    def start(self, *others):
+    def start(self, *others, **options):
         """Start a conversation, and return its id."""
         before = set(self.conversations)
-        self.run("chat", "start", RELAY, *(other.route for other in others))
+        self.run("chat", "start", RELAY, *(other.route for other in others), **options)
         return next(group for group in self.conversations if group not in before)
 
     def send(self, text, group=None, **options):
@@ -118,6 +122,10 @@ class Profile:
 
     def add(self, other, **options):
         return self.run("chat", "add", RELAY, other.route, **options)
+
+    def remove(self, other, **options):
+        """Take a retired device out of a conversation, by hand."""
+        return self.run("chat", "remove", RELAY, other.device, **options)
 
     def revoke(self, other, **options):
         """Retire another device of the same person."""
@@ -136,6 +144,11 @@ class Profile:
         """Read the database of this device, even while a command runs."""
         with closing(sqlite3.connect(f"file:{self.directory}/client.db?mode=ro", uri=True)) as db:
             return db.execute(sql, values).fetchall()
+
+    def change(self, sql, *values):
+        """Write in that database what another version could have left."""
+        with closing(sqlite3.connect(self.directory / "client.db")) as db, db:
+            db.execute(sql, values)
 
 
 RELAY = object()
@@ -285,17 +298,17 @@ class RigScenario(Scenario):
         self.rig = Rig()
         self.addCleanup(self.rig.close)
 
-    def paused(self, *people):
+    def paused(self, *people, group=None):
         """Whose conversation is paused once everybody has read, and why: empty
         when it works. A member that has to act for the others does it in the
-        first round.
+        first round. `group` says which conversation, when somebody has several.
 
         No other refusal is accepted, and what does get written has to be read
         by all. If it is not, the group was split or the relay is gone, and no
         mark expects that."""
         for person in people:
             person.sync(ok=None)
-        sent = {person: person.send(f"from {person.name}", ok=None) for person in people}
+        sent = {person: person.send(f"from {person.name}", group, ok=None) for person in people}
         for person in people:
             person.sync(ok=None)
         for writer, output in sent.items():

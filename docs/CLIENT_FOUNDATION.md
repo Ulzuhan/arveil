@@ -377,13 +377,13 @@ lacked the column.
 - The baseline texts (`MLS_SCHEMA`, `CLIENT_SCHEMA`, `DELIVERY_SCHEMA`) are
   frozen. A schema change is a new migration at the end of the list, with a
   test that starts from the previous version.
-- Indexes are the exception. The three that the history, the unread counts and
-  the send queue use are created on opening, after the migrations, and do not
-  raise the version, so an earlier build that accepts version 8 opens the same
-  profile and keeps them up to date. If one cannot be created, for example on
-  a full disk, the profile opens without it and the next opening tries again.
-  A test asks SQLite for the plan of those queries and fails if one reads a
-  whole table.
+- Indexes are the exception. The four that the history, the unread counts, the
+  send queue and the device lists use are created on opening, after the
+  migrations, and do not raise the version, so an earlier build that accepts
+  version 8 opens the same profile and keeps them up to date. If one cannot be
+  created, for example on a full disk, the profile opens without it and the
+  next opening tries again. The tests ask SQLite for the plan of those queries
+  and fail if one reads a whole table.
 
 Evidence: the `schema` tests in `arveil-core` cover new, adopted, repaired,
 unsupported, newer (plain and SQLCipher), negative-version, interrupted and
@@ -514,9 +514,9 @@ Evidence:
   - The CLI export does not confirm anything.
 - **Device-change notices.**
   - Migration 5 keeps the active device set of each contact manifest this
-    profile accepted. The next accepted manifest yields how many devices it
-    added and removed. The first manifest learned is a baseline and
-    announces nothing.
+    profile accepted, without any device already revoked. The next accepted
+    manifest yields how many devices it added and removed. The first manifest
+    learned is a baseline and announces nothing.
   - A changed manifest, whether it arrived through a group or from the relay,
     records a local `devices-changed` notice in every conversation shared
     with that identity. The notice commits in the same transaction as the
