@@ -93,7 +93,7 @@ def audit_bytes(data, name):
     # Report the member name, never the matched private path or secret value.
     if PRIVATE_PATH.search(data):
         raise ValueError(f"Private home path embedded in {name}; package withheld.")
-    for marker in (b"ARVEIL_TEST_",
+    for marker in (b"ARVEIL_TEST_", b"ARVEIL_TAMPER",
                    b"BEGIN PRIVATE KEY", b"BEGIN RSA PRIVATE KEY"):
         if marker in data:
             raise ValueError(f"Test configuration or private key marker in {name}; package withheld.")

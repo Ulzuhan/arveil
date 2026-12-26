@@ -11,6 +11,12 @@ repository.workspace = true
 name = "arveil"
 path = "src/main.rs"
 
+[features]
+# The client of scripts/bench/test_tamper.py. It has a target directory of its
+# own, so that it never takes the place of the real one:
+# cargo build -p arveil-cli --features tamper --target-dir target/tamper
+tamper = ["arveil-app/tamper"]
+
 [dependencies]
 arveil-app = { path = "../arveil-app" }
 arveil-core = { path = "../arveil-core" }

@@ -9,6 +9,10 @@
 //! the relay never links this crate, and the UI never decides whether a
 //! signature, device or commit is valid.
 
+// The other crates enable it here too, so this stops all of them.
+#[cfg(all(feature = "tamper", not(debug_assertions)))]
+compile_error!("the `tamper` feature is for tests and must not reach a release");
+
 pub mod attachments;
 pub mod channel;
 pub mod client;

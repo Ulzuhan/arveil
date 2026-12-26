@@ -44,6 +44,8 @@ mod key_packages;
 mod notifications;
 mod onboarding;
 mod recovery;
+#[cfg(feature = "tamper")]
+mod tamper;
 pub mod updates;
 pub mod watch;
 pub use key_packages::{KeyPackageLevel, KeyPackageSupply};
@@ -4370,6 +4372,8 @@ async fn publish_pending(
     s: &Session,
     conn: &mut Connection,
 ) -> Result<usize, CliError> {
+    #[cfg(feature = "tamper")]
+    tamper::before_publishing(s)?;
     let pending = s.delivery.pending().map_err(storage_error("outbox"))?;
     let mut n = 0;
     for row in pending {

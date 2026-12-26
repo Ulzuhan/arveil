@@ -92,6 +92,10 @@ jobs:
           mkdir -p dist
           cp relay/dist/arveil-relay "dist/arveil-relay-${{ matrix.target }}"
           cp core/target/release/arveil "dist/arveil-${{ matrix.target }}"
+          # Never the client that breaks rules for scripts/bench.
+          if grep -aq ARVEIL_TAMPER "dist/arveil-${{ matrix.target }}"; then
+            echo "the CLI was built with the tamper feature"; exit 1
+          fi
           # The binaries must report the revision they were built from.
           if [ "${{ matrix.goos }}" = "$(go env GOHOSTOS)" ]; then
             "dist/arveil-relay-${{ matrix.target }}" -version | tee /dev/stderr | grep -Fq "arveil-relay ${RELEASE_VERSION#v}+${GITHUB_SHA} (protocol "

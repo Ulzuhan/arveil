@@ -59,6 +59,8 @@ class PublicationTests(unittest.TestCase):
     def test_blocks_accidental_enrollment_test_build(self):
         with self.assertRaises(ValueError):
             package.audit_bytes(b"binary\0ARVEIL_TEST_INVITE\0", "libapp.so")
+        with self.assertRaisesRegex(ValueError, "Test configuration"):
+            package.audit_bytes(b"binary\0ARVEIL_TAMPER\0", "libarveil_flutter.so")
         package.audit_bytes(b"binary\0package:arveil/main.dart\0", "libapp.so")
 
     def test_apk_badging_must_match_the_build_and_its_update_feed(self):

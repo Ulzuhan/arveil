@@ -416,3 +416,42 @@ jobs:
       - name: Install sqlite3
         run: command -v sqlite3 || { sudo apt-get update && sudo apt-get install -y sqlite3; }
       - run: ./scripts/phase3b.sh
+
+  bench:
+    name: Multi-client bench (cuts, restored relay, lost devices)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+      - name: Install toolchain from rust-toolchain.toml
+        working-directory: core
+        run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+          shared-key: cli-debug
+          save-if: false
+      # The CLI that breaks rules on purpose is built apart. From a copy of
+      # what the real one needed, it compiles three crates and not all of them.
+      - name: Build the CLI
+        working-directory: core
+        run: |
+          cargo build --locked -p arveil-cli
+          mkdir -p target/tamper
+          cp -Rp target/debug target/tamper/debug
+      - name: Clippy of the CLI that breaks rules, which a release build refuses
+        working-directory: core
+        run: |
+          cargo clippy -p arveil-cli --features tamper --all-targets --locked -- -D warnings
+          # A release has no debug assertions. Taking them from arveil-core
+          # alone asks the same, and all the rest is already checked.
+          if cargo check -p arveil-cli --features tamper --locked \
+            --config 'profile.dev.package.arveil-core.debug-assertions=false' 2> "$RUNNER_TEMP/refused"; then
+            echo "the tamper feature compiles without debug assertions"; exit 1
+          fi
+          grep -F "must not reach a release" "$RUNNER_TEMP/refused"
+      - run: make bench
