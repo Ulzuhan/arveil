@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# See arveil-core. Do not enable it from another workspace member: Cargo joins
+# the features of everything it builds together, the Flutter library included.
+tamper = ["arveil-core/tamper"]
+
 [dependencies]
 arveil-core = { path = "../arveil-core" }
 ciborium = "0.2"

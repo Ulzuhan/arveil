@@ -12,12 +12,14 @@ test:
 bench:
 	cd relay && go build -o bin/arveil-relay ./cmd/arveil-relay
 	cd core && cargo build --locked -p arveil-cli
+	cd core && cargo build --locked -p arveil-cli --features tamper --target-dir target/tamper
 	python3 -m unittest discover -s scripts/bench -v
 
 lint:
 	cd relay && go vet ./...
 	cd core && cargo fmt --all -- --check
 	cd core && cargo clippy --workspace --all-targets -- -D warnings
+	cd core && cargo clippy -p arveil-cli --features tamper --all-targets -- -D warnings
 
 fmt:
 	cd relay && gofmt -w .

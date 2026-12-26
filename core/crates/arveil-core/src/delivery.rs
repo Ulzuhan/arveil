@@ -338,6 +338,17 @@ impl Delivery {
         Ok(())
     }
 
+    /// Queue again the last `count` envelopes the relay accepted, as they
+    /// were: the same bytes with the same delivery ids.
+    #[cfg(feature = "tamper")]
+    pub fn requeue_accepted(&self, count: u32) -> Result<usize, rusqlite::Error> {
+        self.conn.lock().execute(
+            "UPDATE outbox SET state = 'sealed' WHERE id IN
+                 (SELECT id FROM outbox WHERE state = 'accepted' ORDER BY id DESC LIMIT ?1)",
+            params![count],
+        )
+    }
+
     /// Record an incoming delivery. Returns `false` if it was already
     /// recorded (duplicate). Call inside the receive unit of work, before
     /// any MLS processing.

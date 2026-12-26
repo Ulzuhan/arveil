@@ -48,6 +48,12 @@ and was not read.
 `Rig(relay=…)` and `enroll(…, cli=…)` take other versions, and
 `ARVEIL_BENCH_RELAY` and `ARVEIL_BENCH_CLI` change the default ones.
 
+When the scenario is about a member that breaks a rule, give it
+`rig.tampering_cli`: the CLI built with the `tamper` feature, which
+`ARVEIL_TAMPER=<operation>=<value>` tells what to break. The operations are in
+`core/crates/arveil-app/src/tamper.rs`. The feature is never a default, a
+release build refuses it, and packages are searched for that name.
+
 End each scenario with `self.expect(…)`. One that shows a known reliability
 fault may come before its fix, with `@pending("what is missing")`: it has to
 reach its final check and fail there. If it fails earlier, or passes, the bench

@@ -176,6 +176,11 @@ class Rig:
         with suppress(RuntimeError):
             self.close()
 
+    @property
+    def tampering_cli(self):
+        """The CLI that breaks a rule on purpose when `ARVEIL_TAMPER` says so."""
+        return program("ARVEIL_BENCH_TAMPER_CLI", "core/target/tamper/debug/arveil")
+
     def environment(self, extra=None):
         # Settings of the person who runs the bench must not change a scenario.
         inherited = {name: value for name, value in os.environ.items() if not name.startswith("ARVEIL_")}
