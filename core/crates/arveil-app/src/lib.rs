@@ -4458,7 +4458,9 @@ fn committer_leaf<C: MlsConfig>(s: &Session, group: &Group<C>) -> Option<u32> {
                 .as_basic()
                 .map(|c| c.identifier.clone())
                 .unwrap_or_default();
-            !s.client.device_revoked(&device).unwrap_or(false)
+            !s.client
+                .leaf_revoked(group.group_id(), &device)
+                .unwrap_or(false)
         })
         .map(|m| m.index)
 }
@@ -4704,6 +4706,8 @@ fn roster_message<C: MlsConfig>(
 ) -> Result<Vec<u8>, CliError> {
     let mut routes = vec![own_route(s)?];
     routes.extend(peers.iter().filter_map(route_of_peer));
+    #[cfg(feature = "tamper")]
+    routes.extend(tamper::roster_line()?);
     group
         .encrypt_application_message(
             &encode_event("roster", routes.join("\n").as_bytes())?,
@@ -5427,7 +5431,9 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
         .map_err(storage_error("mailbox"))?
         .ok_or_else(|| CliError::Domain("no mailbox".into()))?;
 
-    devices::prepare(config)?;
+    // What cannot be done yet is tried again at the end, when this device has
+    // read the newest manifests and its mailbox.
+    let _ = devices::prepare(config);
     let mut conn = connect(config, &s, &b).await?;
     devices::publish(&s, &mut conn).await?;
     let published = publish_pending(config, &s, &mut conn).await?;
@@ -6259,11 +6265,54 @@ mod tests {
         client
             .contact_route_save(&saved.identity_id, &recipient.device_id, &route)
             .unwrap();
-        let conn = SharedConn::open_file(&dir.join("client.db")).unwrap();
-        conn.lock().execute("INSERT INTO identity_devices (device_id, credential_hash, revoked) VALUES (?1, ?2, 1)", rusqlite::params![recipient.device_id, vec![0u8; 32]]).unwrap();
-        assert!(app.contacts().unwrap()[0].devices[0].revoked);
-        assert!(contacts::recipient_routes(&config, &[recipient]).is_err());
-        drop(conn);
+        let line = peer_from_route(&parse_route(&route).unwrap());
+        let save = |id: u8, line: Peer| {
+            client
+                .conversation_save(&Conversation {
+                    group_id: vec![id; 32],
+                    creator: true,
+                    peers: vec![Peer {
+                        revoked: true,
+                        ..line
+                    }],
+                })
+                .unwrap();
+        };
+        let revoked = || {
+            let contacts = app.contacts().unwrap();
+            let contact = contacts
+                .iter()
+                .find(|c| c.identity_id == saved.identity_id)
+                .unwrap();
+            contact.devices[0].revoked
+        };
+        // A line that names this device with another credential does not
+        // revoke it, and neither does somebody else's with the same one.
+        save(
+            1,
+            Peer {
+                credential_hash: vec![0; 32],
+                ..line.clone()
+            },
+        );
+        let other = arveil_core::identity::RootKey::generate().unwrap();
+        save(
+            2,
+            Peer {
+                identity: other.identity_id(),
+                root_public: other.public().as_bytes().to_vec(),
+                ..line.clone()
+            },
+        );
+        assert!(!revoked());
+        assert_eq!(
+            contacts::recipient_routes(&config, std::slice::from_ref(&recipient)).unwrap(),
+            [route]
+        );
+        save(3, line);
+        assert!(revoked());
+        let refused = contacts::recipient_routes(&config, &[recipient]).unwrap_err();
+        assert!(refused.to_string().contains("revoked"), "{refused}");
         drop(client);
         app.close();
         peer.close();

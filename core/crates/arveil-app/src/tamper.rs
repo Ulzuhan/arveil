@@ -10,6 +10,8 @@ use crate::*;
 enum Operation {
     /// Send again the last envelopes that the relay had already accepted.
     Repeat(u32),
+    /// Add a line of one's own to the list of members.
+    Roster(String),
 }
 
 /// A request that is not understood is an error: a scenario must not pass
@@ -20,6 +22,7 @@ fn operation() -> Result<Option<Operation>, CliError> {
     };
     match request.split_once('=') {
         Some(("repeat", count)) => count.parse().map(Operation::Repeat).ok(),
+        Some(("roster", line)) => Some(Operation::Roster(line.to_owned())),
         _ => None,
     }
     .map(Some)
@@ -34,4 +37,12 @@ pub(super) fn before_publishing(s: &Session) -> Result<(), CliError> {
             .map_err(storage_error("outbox"))?;
     }
     Ok(())
+}
+
+/// Goes after the lines of the real members.
+pub(super) fn roster_line() -> Result<Option<String>, CliError> {
+    Ok(match operation()? {
+        Some(Operation::Roster(line)) => Some(line),
+        _ => None,
+    })
 }

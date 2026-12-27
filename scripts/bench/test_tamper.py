@@ -31,6 +31,39 @@ class TamperTest(RigScenario):
         self.assertTrue(published.startswith("1 "), published)
         self.expect(bob.waiting == 1 and bob.sync().messages == ["once"], "the relay stored it twice")
 
+    def test_retiring_a_device_changes_no_conversation_of_somebody_else(self):
+        alice, bob = self.rig.enroll("alice", "bob")
+        laptop = self.rig.link(bob, "laptop")
+        group = alice.start(bob, laptop)
+        bob.sync(), laptop.sync()
+        # Mallory has a second device, and names it with the id of Alice's in
+        # a conversation of their own with Bob. Then they retire it.
+        mallory = self.rig.enroll("mallory", cli=self.rig.tampering_cli)
+        spare = self.rig.link(mallory, "spare")
+        line = spare.route.split(":")
+        line[3] = alice.device
+        mallory.start(bob, env={"ARVEIL_TAMPER": "roster=" + ":".join(line)})
+
+        def owners():
+            """Whose that device is for Bob, and whether it is retired."""
+            rows = bob.query("SELECT peer_identity, revoked FROM peers WHERE device_id = ?", bytes.fromhex(alice.device))
+            return {(name, revoked) for name, person in (("alice", alice), ("mallory", mallory))
+                    for identity, revoked in rows if identity == person.identity}
+
+        bob.sync()
+        self.assertEqual(owners(), {("alice", 0), ("mallory", 0)})
+        mallory.revoke(spare)
+        bob.sync()
+        self.assertEqual(owners(), {("alice", 0), ("mallory", 1)})
+        # Alice still coordinates her conversation with Bob: he retires a
+        # device of his own without taking her place.
+        output = bob.revoke(laptop, ok=None)
+        self.expect(output.ok, output.shown)
+        alice.sync()
+        alice.remove(laptop)
+        paused = self.paused(alice, bob, group=group)
+        self.expect(not paused, paused)
+
     def test_the_real_client_ignores_the_variable(self):
         alice, bob = self.pair()
         self.assertEqual(bob.sync().messages, ["once"])

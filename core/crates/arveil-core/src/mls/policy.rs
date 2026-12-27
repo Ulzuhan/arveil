@@ -91,37 +91,23 @@ impl IntoAnyError for PolicyError {
 ///
 /// The revocation state comes from this device's own store: a leaf counts as
 /// revoked only once a manifest signed by its identity's root has been
-/// verified and recorded ([`crate::client::Client::peer_manifest_accept`]).
-/// Until then the member refuses the successor's commit and retries after
-/// the next manifest refresh, rather than trusting the commit's own claim.
+/// verified and recorded ([`crate::client::Client::peer_manifest_accept`]),
+/// and only as a member of this group, because a device id alone does not say
+/// whose it is. Until then the member refuses the successor's commit and
+/// retries after the next manifest refresh, rather than trusting the commit's
+/// own claim.
 #[derive(Clone, Debug, Default)]
 pub struct PolicyRules {
     inner: DefaultMlsRules,
     conn: Option<SharedConn>,
 }
 
-/// Is this device id recorded as revoked, as a peer or as one of our own
-/// devices? A store without those tables (the MLS-only tests) answers no.
-fn revoked(conn: &Option<SharedConn>, device_id: &[u8]) -> bool {
-    let Some(conn) = conn else {
-        return false;
-    };
-    let c = conn.lock();
-    let peer: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM peers WHERE device_id = ?1 AND revoked = 1",
-            [device_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let own: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM identity_devices WHERE device_id = ?1 AND revoked = 1",
-            [device_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    peer + own > 0
+/// Is this member of the group recorded as revoked? If the store cannot
+/// answer, the member counts as active, so that nobody takes its place.
+fn revoked(conn: &Option<SharedConn>, group_id: &[u8], device_id: &[u8]) -> bool {
+    conn.as_ref().is_some_and(|conn| {
+        crate::client::leaf_revoked(&conn.lock(), group_id, device_id).unwrap_or(false)
+    })
 }
 
 fn device_of(m: &Member) -> Vec<u8> {
@@ -184,7 +170,7 @@ impl MlsRules for PolicyRules {
             .members_iter()
             .filter(|m| m.index < committer)
         {
-            if !revoked(&self.conn, &device_of(&member)) {
+            if !revoked(&self.conn, current_context.group_id(), &device_of(&member)) {
                 return Err(PolicyError::UnauthorizedCommitter {
                     committer,
                     blocking: member.index,

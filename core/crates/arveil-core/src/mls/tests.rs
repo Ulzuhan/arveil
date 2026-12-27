@@ -302,6 +302,78 @@ fn the_successor_removes_a_revoked_committer_and_everyone_accepts() {
     );
 }
 
+/// Mark a member of one conversation as retired, as its identity's list does.
+fn mark_member_revoked<C: MlsConfig>(p: &Peer<C>, group: &[u8], device: &[u8]) {
+    let conn = p.conn.lock();
+    conn.execute("INSERT INTO conversations (group_id) VALUES (?1)", [group])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO peers (group_id, device_id, peer_identity, credential_hash, root_public, revoked)
+         VALUES (?1, ?2, X'01', X'02', X'03', 1)",
+        [group, device],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_device_retired_in_one_conversation_still_coordinates_another() {
+    let alice = peer("alice");
+    let bob = peer("bob");
+    let carol = peer("carol");
+    let start = || {
+        let mut group = alice.engine.create_group().unwrap();
+        let commit = group
+            .commit_builder()
+            .add_member(bob.engine.key_package().unwrap())
+            .unwrap()
+            .add_member(carol.engine.key_package().unwrap())
+            .unwrap()
+            .build()
+            .unwrap();
+        group.apply_pending_commit().unwrap();
+        let welcome = &commit.welcome_messages[0];
+        (
+            bob.engine.join(welcome).unwrap(),
+            carol.engine.join(welcome).unwrap(),
+        )
+    };
+    let (mut bob_first, mut carol_first) = start();
+    let (mut bob_second, mut carol_second) = start();
+    for p in [&bob, &carol] {
+        mark_member_revoked(p, bob_first.group_id(), b"alice");
+    }
+
+    // In the first conversation bob comes next and may remove her.
+    let removal = |group: &mut Group<_>| {
+        group
+            .commit_builder()
+            .remove_member(0)
+            .unwrap()
+            .build()
+            .map(|commit| commit.commit_message)
+    };
+    let commit = removal(&mut bob_first).unwrap();
+    carol_first.process_incoming_message(commit).unwrap();
+
+    // In the second one she keeps her place, whoever asks.
+    let err = removal(&mut bob_second).unwrap_err().to_string();
+    assert!(
+        err.contains("leaf 0 is lower and not known to be revoked"),
+        "got: {err}"
+    );
+    let bob_second_id = bob_second.group_id().to_vec();
+    mark_member_revoked(&bob, &bob_second_id, b"alice");
+    let commit = removal(&mut bob_second).unwrap();
+    let err = carol_second
+        .process_incoming_message(commit)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("leaf 0 is lower and not known to be revoked"),
+        "got: {err}"
+    );
+}
+
 /// Build a commit from bob's identity using a client with *default* rules,
 /// joined from the same Welcome and sharing bob's key package table so the
 /// Welcome decrypts. Simulates a dishonest or buggy client.

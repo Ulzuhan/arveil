@@ -407,13 +407,13 @@ tenía.
 - Los textos base (`MLS_SCHEMA`, `CLIENT_SCHEMA`, `DELIVERY_SCHEMA`) quedan
   congelados. Un cambio de esquema es una migración nueva al final de la lista,
   con una prueba que parte de la versión anterior.
-- Los índices son la excepción. Los tres que usan el historial, los mensajes sin
-  leer y la cola de envío se crean al abrir, después de las migraciones, y no
-  suben la versión: una build anterior que acepta la versión 8 abre el mismo
-  perfil y los mantiene al día. Si alguno no se puede crear, por ejemplo con el
-  disco lleno, el perfil se abre sin él y la siguiente apertura lo intenta de
-  nuevo. Una prueba pide a SQLite el plan de esas consultas y falla si alguna
-  recorre una tabla entera.
+- Los índices son la excepción. Los cuatro que usan el historial, los mensajes
+  sin leer, la cola de envío y las listas de dispositivos se crean al abrir,
+  después de las migraciones, y no suben la versión: una build anterior que
+  acepta la versión 8 abre el mismo perfil y los mantiene al día. Si alguno no
+  se puede crear, por ejemplo con el disco lleno, el perfil se abre sin él y la
+  siguiente apertura lo intenta de nuevo. Las pruebas piden a SQLite el plan de
+  esas consultas y fallan si alguna recorre una tabla entera.
 
 Evidencia: las pruebas `schema` de `arveil-core` cubren perfiles nuevos,
 adoptados, reparados, no soportados, más recientes (sin cifrar y con SQLCipher),
@@ -554,9 +554,10 @@ Evidencia:
   - La exportación de la CLI no confirma nada.
 - **Avisos de cambios de dispositivos.**
   - La migración 5 guarda el conjunto de dispositivos activos de cada
-    manifiesto de contacto que este perfil aceptó. El siguiente manifiesto
-    aceptado indica cuántos dispositivos añadió y retiró. El primero que se
-    conoce es la referencia y no anuncia nada.
+    manifiesto de contacto que este perfil aceptó, sin los que ya estaban
+    revocados. El siguiente manifiesto aceptado indica cuántos dispositivos
+    añadió y retiró. El primero que se conoce es la referencia y no anuncia
+    nada.
   - Un manifiesto que cambia, llegue por un grupo o desde el relay, registra un
     aviso local `devices-changed` en todas las conversaciones compartidas con
     esa identidad. El aviso se confirma en la misma transacción que el

@@ -70,12 +70,13 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// What the history, the unread counts and the send queue look up on every
-/// refresh. Without them each one reads its whole table.
+/// What the history, the unread counts, the send queue and the device lists
+/// look up on every refresh. Without them each one reads its whole table.
 const INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS outbox_by_event ON outbox(event_id)",
     "CREATE INDEX IF NOT EXISTS outbox_sealed ON outbox(id) WHERE state = 'sealed'",
     "CREATE INDEX IF NOT EXISTS events_by_group ON events(group_id, id)",
+    "CREATE INDEX IF NOT EXISTS peers_by_credential ON peers(peer_identity, credential_hash)",
 ];
 
 /// Bring `conn` up to [`PROFILE_SCHEMA_VERSION`], then add what makes it

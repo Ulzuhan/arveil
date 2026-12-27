@@ -4,6 +4,8 @@
 //! SQLCipher and a platform-held key. The tables are the local half of
 //! `docs/DOMAIN_MODEL.md` §1.
 
+use std::collections::BTreeSet;
+
 use ed25519_dalek::VerifyingKey;
 use rusqlite::{OptionalExtension, params};
 
@@ -319,6 +321,48 @@ pub struct SavedKit {
     /// devices changed after it was saved.
     pub manifest_sequence: u64,
     pub saved_at: u64,
+}
+
+/// Is this member of a conversation known to be revoked: by its line in that
+/// roster, or because it is one of our own devices, which may have none?
+/// What another conversation says about the same device id does not count.
+pub(crate) fn leaf_revoked(
+    conn: &rusqlite::Connection,
+    group_id: &[u8],
+    device_id: &[u8],
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM peers
+                         WHERE group_id = ?1 AND device_id = ?2 AND revoked = 1)
+             OR EXISTS (SELECT 1 FROM identity_devices WHERE device_id = ?2 AND revoked = 1)",
+        params![group_id, device_id],
+        |r| r.get(0),
+    )
+}
+
+/// Has an identity, a peer's or one's own, revoked this credential?
+const CREDENTIAL_REVOKED: &str = "
+SELECT EXISTS (SELECT 1 FROM peers
+                WHERE peer_identity = ?1 AND credential_hash = ?2 AND revoked = 1)
+    OR EXISTS (SELECT 1 FROM identity JOIN identity_devices
+                WHERE identity_id = ?1 AND credential_hash = ?2 AND revoked = 1)";
+
+/// Mark a credential of an identity, or take its mark away.
+const MARK_CREDENTIAL: &str = "
+UPDATE peers SET revoked = ?3
+ WHERE peer_identity = ?1 AND credential_hash = ?2 AND revoked != ?3";
+
+fn credential_revoked(
+    conn: &rusqlite::Connection,
+    identity: &[u8],
+    credential_hash: &[u8],
+) -> rusqlite::Result<bool> {
+    conn.prepare_cached(CREDENTIAL_REVOKED)?
+        .query_row(params![identity, credential_hash], |r| r.get(0))
+}
+
+fn hash_set(hashes: &[serde_bytes::ByteBuf]) -> BTreeSet<Vec<u8>> {
+    hashes.iter().map(|h| h.to_vec()).collect()
 }
 
 fn hex_of(b: &[u8]) -> String {
@@ -1731,39 +1775,71 @@ impl Client {
         })
     }
 
-    /// Is this device id known to be revoked, as a peer or as one of our
-    /// own devices? The same question the group policy asks.
-    pub fn device_revoked(&self, device_id: &[u8]) -> Result<bool, ClientError> {
-        let conn = self.conn.lock();
-        let peer: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM peers WHERE device_id = ?1 AND revoked = 1",
-            params![device_id],
-            |r| r.get(0),
-        )?;
-        let own: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM identity_devices WHERE device_id = ?1 AND revoked = 1",
-            params![device_id],
-            |r| r.get(0),
-        )?;
-        Ok(peer + own > 0)
+    /// Is this member of a conversation known to be revoked? The same question
+    /// the group policy asks.
+    pub fn leaf_revoked(&self, group_id: &[u8], device_id: &[u8]) -> Result<bool, ClientError> {
+        Ok(leaf_revoked(&self.conn.lock(), group_id, device_id)?)
     }
 
-    /// Mark every peer row carrying one of these credential hashes as
-    /// revoked, in every conversation. Returns the rows changed.
-    pub fn peers_mark_revoked(&self, hashes: &[Vec<u8>]) -> Result<usize, ClientError> {
+    /// Has this identity revoked the credential of one of its devices? Asked
+    /// by credential, which is what a manifest names: a device id alone does
+    /// not say whose it is.
+    pub fn credential_revoked(
+        &self,
+        identity: &[u8],
+        credential_hash: &[u8],
+    ) -> Result<bool, ClientError> {
+        Ok(credential_revoked(
+            &self.conn.lock(),
+            identity,
+            credential_hash,
+        )?)
+    }
+
+    /// Mark what the newest manifest of an identity says about its own
+    /// devices, in every conversation, and nothing about anybody else's. An
+    /// active credential also loses the mark it may have. A credential in
+    /// both sets is revoked.
+    fn peers_apply_manifest(
+        &self,
+        identity: &[u8],
+        active: &BTreeSet<Vec<u8>>,
+        revoked: &BTreeSet<Vec<u8>>,
+    ) -> Result<(), ClientError> {
+        let own = self.identity_id()?.as_deref() == Some(identity);
         let conn = self.conn.lock();
-        let mut n = 0;
-        for h in hashes {
-            n += conn.execute(
-                "UPDATE peers SET revoked = 1 WHERE credential_hash = ?1 AND revoked = 0",
-                params![h],
-            )?;
-            conn.execute(
-                "UPDATE identity_devices SET revoked = 1 WHERE credential_hash = ?1",
-                params![h],
-            )?;
+        let active = active.difference(revoked).map(|hash| (hash, false));
+        for (hash, mark) in active.chain(revoked.iter().map(|hash| (hash, true))) {
+            conn.prepare_cached(MARK_CREDENTIAL)?
+                .execute(params![identity, hash, mark])?;
+            if own {
+                conn.execute(
+                    "UPDATE identity_devices SET revoked = ?2
+                     WHERE credential_hash = ?1 AND revoked != ?2",
+                    params![hash, mark],
+                )?;
+            }
         }
-        Ok(n)
+        Ok(())
+    }
+
+    /// Apply the newest manifest of this device's own identity, already
+    /// stored. What an earlier one revoked stays revoked.
+    fn own_manifest_apply(&self, newest: &identity::DeviceManifest) -> Result<(), ClientError> {
+        let root = self.root_public()?.ok_or(ClientError::NoIdentity)?;
+        let stored: Vec<Vec<u8>> = {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare("SELECT signed FROM manifest")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut revoked = BTreeSet::new();
+        for signed in &stored {
+            let (body, _) = identity::accept_manifest(signed, &root, None)?;
+            revoked.extend(hash_set(&body.revoked_credential_hashes));
+        }
+        let active = hash_set(&newest.active_credential_hashes);
+        self.peers_apply_manifest(&newest.identity_id, &active, &revoked)
     }
 
     /// Administration device (M2.3): sign manifest N+1 that revokes one of
@@ -1797,7 +1873,7 @@ impl Client {
             .iter()
             .any(|h| h.as_slice() == hash)
         {
-            self.peers_mark_revoked(std::slice::from_ref(&hash))?;
+            self.own_manifest_apply(&body)?;
             self.revocation_start(device_id, &marker)?;
             return Ok((
                 self.latest_manifest()?.ok_or(ClientError::NoIdentity)?,
@@ -1830,7 +1906,7 @@ impl Client {
                 state.hash
             ],
         )?;
-        self.peers_mark_revoked(std::slice::from_ref(&hash))?;
+        self.own_manifest_apply(&mbody)?;
         self.revocation_start(device_id, &marker)?;
         Ok((manifest, hash))
     }
@@ -1853,12 +1929,7 @@ impl Client {
                 params![body.identity_id, state.sequence as i64, signed, state.hash],
             )?;
         }
-        let revoked: Vec<Vec<u8>> = body
-            .revoked_credential_hashes
-            .iter()
-            .map(|h| h.to_vec())
-            .collect();
-        self.peers_mark_revoked(&revoked)?;
+        self.own_manifest_apply(&body)?;
         Ok((body, new))
     }
 
@@ -1882,9 +1953,9 @@ impl Client {
     }
 
     /// A manifest of a peer identity. Verified under the root key learned
-    /// from that peer's routes; the sequence must not go backwards; revoked
-    /// hashes mark the matching peers in every conversation. Returns the
-    /// body and whether it was new.
+    /// from that peer's routes; the sequence must not go backwards; its
+    /// revoked hashes mark the devices of that identity in every
+    /// conversation. Returns the body and whether it was new.
     pub fn peer_manifest_accept(
         &self,
         identity: &[u8],
@@ -1909,35 +1980,46 @@ impl Client {
         let (body, state) = identity::accept_manifest(signed, &root, known.as_ref())?;
         let new = known.as_ref().map(|k| k.sequence) != Some(state.sequence);
         let mut change = DeviceChange::default();
-        if new {
-            let active: std::collections::BTreeSet<Vec<u8>> = body
-                .active_credential_hashes
-                .iter()
-                .map(|h| h.to_vec())
-                .collect();
-            let previous: Option<Vec<u8>> = self
-                .conn
-                .lock()
-                .query_row(
-                    "SELECT active FROM peer_manifests WHERE identity_id = ?1",
-                    params![identity],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .flatten();
-            if let Some(previous) = previous.and_then(|bytes| {
+        let previous: Option<Vec<u8>> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT active FROM peer_manifests WHERE identity_id = ?1",
+                params![identity],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let previous = previous
+            .and_then(|bytes| {
                 ciborium::from_reader::<Vec<serde_bytes::ByteBuf>, _>(bytes.as_slice()).ok()
-            }) {
-                let previous: std::collections::BTreeSet<Vec<u8>> =
-                    previous.into_iter().map(|h| h.into_vec()).collect();
+            })
+            .map(|hashes| hash_set(&hashes));
+        let mut active = hash_set(&body.active_credential_hashes);
+        let mut revoked = hash_set(&body.revoked_credential_hashes);
+        if let Some(previous) = &previous {
+            // A mark on a credential that the last manifest did not list as
+            // active is taken for its identity's: it comes back after being
+            // revoked, and stays revoked. The active set stored here leaves
+            // it out, so this also holds when the same manifest is applied
+            // again. Any other active credential loses its mark.
+            for hash in active.difference(previous) {
+                if self.credential_revoked(identity, hash)? {
+                    revoked.insert(hash.clone());
+                }
+            }
+        }
+        active.retain(|hash| !revoked.contains(hash));
+        if new {
+            if let Some(previous) = &previous {
                 change = DeviceChange {
-                    added: active.difference(&previous).count() as u32,
+                    added: active.difference(previous).count() as u32,
                     removed: previous.difference(&active).count() as u32,
                 };
             }
+            let hashes: Vec<_> = active.iter().map(|h| serde_bytes::Bytes::new(h)).collect();
             let mut stored = Vec::new();
-            ciborium::into_writer(&body.active_credential_hashes, &mut stored)
-                .expect("byte strings always encode");
+            ciborium::into_writer(&hashes, &mut stored).expect("byte strings always encode");
             self.conn.lock().execute(
                 "INSERT INTO peer_manifests (identity_id, sequence, hash, active) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(identity_id) DO UPDATE SET
@@ -1945,12 +2027,7 @@ impl Client {
                 params![identity, state.sequence as i64, state.hash, stored],
             )?;
         }
-        let revoked: Vec<Vec<u8>> = body
-            .revoked_credential_hashes
-            .iter()
-            .map(|h| h.to_vec())
-            .collect();
-        self.peers_mark_revoked(&revoked)?;
+        self.peers_apply_manifest(identity, &active, &revoked)?;
         Ok((body, new, change))
     }
 
@@ -2179,15 +2256,17 @@ impl Client {
              ON CONFLICT(group_id) DO UPDATE SET creator = MAX(creator, excluded.creator)",
             params![c.group_id, c.creator as i64],
         )?;
+        // Only the manifest of its identity changes the mark of a peer that is
+        // already here. A new one starts with what is known of its credential.
         for p in &c.peers {
+            let revoked = p.revoked || credential_revoked(&conn, &p.identity, &p.credential_hash)?;
             conn.execute(
                 "INSERT INTO peers (group_id, device_id, peer_identity, credential_hash, root_public, mailbox, write_cap, hpke, revoked)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(group_id, device_id) DO UPDATE SET
                    mailbox = COALESCE(excluded.mailbox, mailbox),
                    write_cap = COALESCE(excluded.write_cap, write_cap),
-                   hpke = COALESCE(excluded.hpke, hpke),
-                   revoked = MAX(revoked, excluded.revoked)",
+                   hpke = COALESCE(excluded.hpke, hpke)",
                 params![
                     c.group_id,
                     p.device_id,
@@ -2197,7 +2276,7 @@ impl Client {
                     p.mailbox,
                     p.write_cap,
                     p.hpke,
-                    p.revoked as i64
+                    revoked
                 ],
             )?;
         }
@@ -2718,6 +2797,300 @@ mod tests {
         // A notice body carries counts and round-trips.
         assert_eq!(DeviceChange::decode(&change.encode()), Some(change));
         assert_eq!(DeviceChange::decode(b"not cbor"), None);
+    }
+
+    /// A device as the list of members of a conversation names it.
+    fn peer(root: &RootKey, device_id: [u8; 16], credential_hash: [u8; 32]) -> Peer {
+        Peer {
+            identity: root.identity_id(),
+            device_id: device_id.to_vec(),
+            credential_hash: credential_hash.to_vec(),
+            root_public: root.public().as_bytes().to_vec(),
+            mailbox: None,
+            write_cap: None,
+            hpke: None,
+            revoked: false,
+        }
+    }
+
+    fn save_group(c: &Client, group_id: [u8; 32], peers: Vec<Peer>) {
+        c.conversation_save(&Conversation {
+            group_id: group_id.to_vec(),
+            creator: true,
+            peers,
+        })
+        .unwrap();
+    }
+
+    /// Whether each device of a conversation is marked as retired.
+    fn marks(c: &Client, group_id: [u8; 32]) -> Vec<(Vec<u8>, bool)> {
+        let peers = c.conversation(&group_id).unwrap().unwrap().peers;
+        let mut marks: Vec<_> = peers
+            .into_iter()
+            .map(|p| (p.device_id, p.revoked))
+            .collect();
+        marks.sort();
+        marks
+    }
+
+    /// The next list of an identity, with the state that the one after needs.
+    fn list(
+        root: &RootKey,
+        previous: Option<&ManifestState>,
+        active: &[[u8; 32]],
+        revoked: &[[u8; 32]],
+    ) -> (Vec<u8>, ManifestState) {
+        let hashes = |list: &[[u8; 32]]| list.iter().map(|h| h.to_vec()).collect::<Vec<_>>();
+        let signed =
+            identity::issue_manifest(root, previous, &hashes(active), &hashes(revoked)).unwrap();
+        let (_, state) = identity::accept_manifest(&signed, &root.public(), previous).unwrap();
+        (signed, state)
+    }
+
+    /// A profile with an identity and two devices of its own: the client, its
+    /// root, and the second device.
+    fn owner() -> (Client, RootKey, OwnDevice) {
+        let me = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+        let root = me.identity_new().unwrap();
+        me.device_new(1_800_000_000).unwrap();
+        let second = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+        let second = second.device_pending_new().unwrap().keys.public();
+        me.device_authorize(&second, 1_800_000_001).unwrap();
+        let second = me
+            .own_devices()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.device_id == second.device_id)
+            .unwrap();
+        (me, root, second)
+    }
+
+    #[test]
+    fn a_device_list_decides_only_about_the_identity_that_signed_it() {
+        let (me, _, mine) = owner();
+        let (ana, bea) = (RootKey::generate().unwrap(), RootKey::generate().unwrap());
+        // Bea has a device whose id is the same as Ana's, and her list names
+        // Ana's credential and one of mine among those she retires.
+        let (ana_group, bea_group) = ([1; 32], [2; 32]);
+        save_group(&me, ana_group, vec![peer(&ana, [1; 16], [11; 32])]);
+        save_group(&me, bea_group, vec![peer(&bea, [1; 16], [22; 32])]);
+        let my_hash: [u8; 32] = mine.credential_hash.as_slice().try_into().unwrap();
+        let (signed, _) = list(&bea, None, &[[23; 32]], &[[22; 32], [11; 32], my_hash]);
+        me.peer_manifest_accept(&bea.identity_id(), &signed)
+            .unwrap();
+
+        assert_eq!(marks(&me, bea_group), [(vec![1; 16], true)]);
+        assert_eq!(marks(&me, ana_group), [(vec![1; 16], false)]);
+        assert!(me.own_devices().unwrap().iter().all(|d| !d.revoked));
+        // The same question for a conversation and for a contact.
+        assert!(me.leaf_revoked(&bea_group, &[1; 16]).unwrap());
+        assert!(!me.leaf_revoked(&ana_group, &[1; 16]).unwrap());
+        assert!(!me.leaf_revoked(&ana_group, &mine.device_id).unwrap());
+        assert!(
+            me.credential_revoked(&bea.identity_id(), &[22; 32])
+                .unwrap()
+        );
+        assert!(
+            !me.credential_revoked(&ana.identity_id(), &[11; 32])
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn my_own_list_does_not_change_the_devices_of_others() {
+        let (me, root, mine) = owner();
+        let ana = RootKey::generate().unwrap();
+        let hash: [u8; 32] = mine.credential_hash.as_slice().try_into().unwrap();
+        let id: [u8; 16] = mine.device_id.as_slice().try_into().unwrap();
+        save_group(
+            &me,
+            [1; 32],
+            vec![peer(&ana, [1; 16], hash), peer(&root, id, hash)],
+        );
+        me.device_revoke(&id).unwrap();
+        assert!(!marks(&me, [1; 32]).contains(&(vec![1; 16], true)));
+        assert!(marks(&me, [1; 32]).contains(&(id.to_vec(), true)));
+        assert!(me.leaf_revoked(&[1; 32], &id).unwrap());
+        // A device of one's own counts as retired in a conversation whose
+        // list of members has not named it.
+        assert!(me.leaf_revoked(&[9; 32], &id).unwrap());
+    }
+
+    #[test]
+    fn a_wrong_mark_goes_away_with_the_same_list_of_its_owner() {
+        let (me, root, mine) = owner();
+        let ana = RootKey::generate().unwrap();
+        let hash: [u8; 32] = mine.credential_hash.as_slice().try_into().unwrap();
+        let id: [u8; 16] = mine.device_id.as_slice().try_into().unwrap();
+        save_group(
+            &me,
+            [1; 32],
+            vec![
+                peer(&ana, [1; 16], [11; 32]),
+                peer(&ana, [2; 16], [12; 32]),
+                peer(&root, id, hash),
+            ],
+        );
+        let (signed, _) = list(&ana, None, &[[11; 32]], &[[12; 32]]);
+        me.peer_manifest_accept(&ana.identity_id(), &signed)
+            .unwrap();
+        // Marks that no list of their owner explains.
+        me.conn
+            .lock()
+            .execute_batch("UPDATE peers SET revoked = 1; UPDATE identity_devices SET revoked = 1;")
+            .unwrap();
+
+        let (_, new, _) = me
+            .peer_manifest_accept(&ana.identity_id(), &signed)
+            .unwrap();
+        assert!(!new);
+        let own_list = me.latest_manifest().unwrap().unwrap();
+        assert!(!me.manifest_accept_own(&own_list).unwrap().1);
+        let mut expected = vec![(vec![1; 16], false), (vec![2; 16], true)];
+        expected.push((id.to_vec(), false));
+        expected.sort();
+        assert_eq!(marks(&me, [1; 32]), expected);
+        assert!(me.own_devices().unwrap().iter().all(|d| !d.revoked));
+    }
+
+    #[test]
+    fn a_retired_device_does_not_come_back_with_a_later_list() {
+        let (me, root, mine) = owner();
+        let ana = RootKey::generate().unwrap();
+        let hash: [u8; 32] = mine.credential_hash.as_slice().try_into().unwrap();
+        save_group(&me, [1; 32], vec![peer(&ana, [1; 16], [11; 32])]);
+        let id = ana.identity_id();
+        let (first, state) = list(&ana, None, &[[11; 32]], &[]);
+        let (second, state) = list(&ana, Some(&state), &[[12; 32]], &[[11; 32]]);
+        let (third, state) = list(&ana, Some(&state), &[[11; 32], [12; 32]], &[]);
+        for signed in [&first, &second, &third, &third] {
+            me.peer_manifest_accept(&id, signed).unwrap();
+        }
+        assert_eq!(marks(&me, [1; 32]), [(vec![1; 16], true)]);
+        // Nor does it count as a new device, in that list or in the next one.
+        let (fourth, _) = list(&ana, Some(&state), &[[11; 32], [12; 32], [13; 32]], &[]);
+        let (_, _, change) = me.peer_manifest_accept(&id, &fourth).unwrap();
+        assert_eq!((change.added, change.removed), (1, 0));
+        assert_eq!(marks(&me, [1; 32]), [(vec![1; 16], true)]);
+
+        me.device_revoke(&mine.device_id).unwrap();
+        let state = me.manifest_state().unwrap();
+        let (again, _) = list(&root, state.as_ref(), &[hash], &[]);
+        for _ in 0..2 {
+            me.manifest_accept_own(&again).unwrap();
+            assert!(me.leaf_revoked(&[1; 32], &mine.device_id).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_credential_in_both_halves_of_a_list_is_retired() {
+        let me = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+        me.identity_new().unwrap();
+        let ana = RootKey::generate().unwrap();
+        save_group(&me, [1; 32], vec![peer(&ana, [1; 16], [11; 32])]);
+        let (signed, _) = list(&ana, None, &[[11; 32]], &[[11; 32]]);
+        for _ in 0..2 {
+            me.peer_manifest_accept(&ana.identity_id(), &signed)
+                .unwrap();
+            assert_eq!(marks(&me, [1; 32]), [(vec![1; 16], true)]);
+        }
+    }
+
+    #[test]
+    fn a_conversation_met_later_knows_which_devices_are_retired() {
+        let me = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+        me.identity_new().unwrap();
+        let (ana, bea) = (RootKey::generate().unwrap(), RootKey::generate().unwrap());
+        save_group(&me, [1; 32], vec![peer(&ana, [1; 16], [11; 32])]);
+        let (signed, _) = list(&ana, None, &[[12; 32]], &[[11; 32]]);
+        me.peer_manifest_accept(&ana.identity_id(), &signed)
+            .unwrap();
+        save_group(
+            &me,
+            [2; 32],
+            vec![peer(&ana, [1; 16], [11; 32]), peer(&ana, [2; 16], [12; 32])],
+        );
+        assert_eq!(
+            marks(&me, [2; 32]),
+            [(vec![1; 16], true), (vec![2; 16], false)]
+        );
+        // The same device id or credential in a line of somebody else is not
+        // Ana's device.
+        save_group(&me, [3; 32], vec![peer(&bea, [1; 16], [11; 32])]);
+        assert_eq!(marks(&me, [3; 32]), [(vec![1; 16], false)]);
+
+        // A device of one's own may have been in no conversation until now.
+        let (me, root, mine) = owner();
+        me.device_revoke(&mine.device_id).unwrap();
+        let id: [u8; 16] = mine.device_id.as_slice().try_into().unwrap();
+        let hash: [u8; 32] = mine.credential_hash.as_slice().try_into().unwrap();
+        save_group(&me, [1; 32], vec![peer(&root, id, hash)]);
+        assert_eq!(marks(&me, [1; 32]), [(id.to_vec(), true)]);
+        save_group(&me, [2; 32], vec![peer(&ana, id, hash)]);
+        assert_eq!(marks(&me, [2; 32]), [(id.to_vec(), false)]);
+    }
+
+    #[test]
+    fn a_member_keeps_the_identity_of_its_first_line() {
+        let me = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+        me.identity_new().unwrap();
+        let (ana, bea) = (RootKey::generate().unwrap(), RootKey::generate().unwrap());
+        save_group(&me, [1; 32], vec![peer(&ana, [1; 16], [11; 32])]);
+        save_group(&me, [2; 32], vec![peer(&bea, [2; 16], [22; 32])]);
+        save_group(&me, [1; 32], vec![peer(&bea, [1; 16], [23; 32])]);
+        let (signed, _) = list(&bea, None, &[[22; 32]], &[[23; 32]]);
+        me.peer_manifest_accept(&bea.identity_id(), &signed)
+            .unwrap();
+        assert_eq!(marks(&me, [1; 32]), [(vec![1; 16], false)]);
+    }
+
+    /// Asked for each line of a list of members and each credential of a
+    /// manifest: the cost must not grow with the members of every
+    /// conversation.
+    #[test]
+    fn a_credential_is_looked_up_without_reading_every_member() {
+        let me = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+        let conn = me.conn.lock();
+        for sql in [CREDENTIAL_REVOKED, MARK_CREDENTIAL] {
+            let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let values = vec![1; plan.parameter_count()];
+            let steps: Vec<String> = plan
+                .query_map(rusqlite::params_from_iter(values), |r| r.get("detail"))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                steps
+                    .iter()
+                    .any(|s| s.contains("peers USING") && s.contains("INDEX peers_by_credential")),
+                "{steps:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn saving_a_conversation_does_not_change_a_known_mark() {
+        let me = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+        me.identity_new().unwrap();
+        let ana = RootKey::generate().unwrap();
+        save_group(
+            &me,
+            [1; 32],
+            vec![peer(&ana, [1; 16], [11; 32]), peer(&ana, [2; 16], [12; 32])],
+        );
+        let (signed, _) = list(&ana, None, &[[11; 32]], &[[12; 32]]);
+        me.peer_manifest_accept(&ana.identity_id(), &signed)
+            .unwrap();
+        // An older copy of the conversation, with the marks the other way round.
+        let mut stale = me.conversation(&[1; 32]).unwrap().unwrap();
+        for p in &mut stale.peers {
+            p.revoked = !p.revoked;
+        }
+        me.conversation_save(&stale).unwrap();
+        assert_eq!(
+            marks(&me, [1; 32]),
+            [(vec![1; 16], false), (vec![2; 16], true)]
+        );
     }
 
     #[test]

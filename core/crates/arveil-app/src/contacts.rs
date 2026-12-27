@@ -1,6 +1,8 @@
 //! Local address book. Aliases never authenticate an identity, and mailbox
 //! capabilities remain in encrypted storage rather than UI list projections.
-use crate::{ProfileConfig, carrier::CliError, conversation_ui, enrolled, storage_error};
+use crate::{
+    ProfileConfig, Route, carrier::CliError, conversation_ui, enrolled, parse_route, storage_error,
+};
 use arveil_core::client::{Client, Contact};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,10 +48,12 @@ fn summary(client: &Client, contact: Contact) -> Result<ContactSummary, CliError
         .contact_routes(&contact.identity_id)
         .map_err(storage_error("contact routes"))?
         .into_iter()
-        .map(|(device_id, _)| {
-            let revoked = client
-                .device_revoked(&device_id)
-                .map_err(storage_error("device"))?;
+        .map(|(device_id, route)| {
+            // A route that cannot be read is refused when it is used.
+            let revoked = match parse_route(&route) {
+                Ok(route) => revoked(client, &contact.identity_id, &route)?,
+                Err(_) => false,
+            };
             Ok(ContactDevice { device_id, revoked })
         })
         .collect::<Result<_, CliError>>()?;
@@ -63,6 +67,13 @@ fn summary(client: &Client, contact: Contact) -> Result<ContactSummary, CliError
         safety_number,
         devices,
     })
+}
+
+/// Whether the contact retired the device this saved route leads to.
+fn revoked(client: &Client, identity: &[u8], route: &Route) -> Result<bool, CliError> {
+    client
+        .credential_revoked(identity, &route.credential_hash)
+        .map_err(storage_error("device"))
 }
 
 fn get(client: &Client, identity: &[u8]) -> Result<ContactSummary, CliError> {
@@ -214,12 +225,6 @@ pub(super) fn recipient_routes(
             .contact(&recipient.identity_id)
             .map_err(storage_error("contact"))?
             .ok_or_else(|| CliError::Domain("save the contact first".into()))?;
-        if client
-            .device_revoked(&recipient.device_id)
-            .map_err(storage_error("device"))?
-        {
-            return Err(CliError::Domain("the saved device is revoked".into()));
-        }
         let value = client
             .contact_routes(&recipient.identity_id)
             .map_err(storage_error("contact routes"))?
@@ -235,6 +240,9 @@ pub(super) fn recipient_routes(
             return Err(CliError::Domain(
                 "saved route no longer matches contact".into(),
             ));
+        }
+        if revoked(&client, &contact.identity_id, &parsed)? {
+            return Err(CliError::Domain("the saved device is revoked".into()));
         }
         values.push(value);
     }
