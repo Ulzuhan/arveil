@@ -404,6 +404,13 @@ fn a_contacts_new_device_is_announced_in_every_shared_conversation() {
         .unwrap();
     handle_mls(&s, &receiving, message, b"manifest-repeat3").unwrap();
     assert_eq!(notices(&gid).len(), 1);
+    // Another change is another notice.
+    let (last, _) = other.device_revoke(&pending.keys.device_id).unwrap();
+    let message = other_group
+        .encrypt_application_message(&encode_event("manifest", &last).unwrap(), vec![])
+        .unwrap();
+    handle_mls(&s, &receiving, message, b"manifest-fourth4").unwrap();
+    assert_eq!(notices(&gid).len(), 2);
 
     drop((s, receiving, engine, client));
     std::fs::remove_dir_all(&path).ok();

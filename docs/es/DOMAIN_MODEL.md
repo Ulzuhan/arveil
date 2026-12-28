@@ -23,7 +23,7 @@
 | Blob | ID aleatorio, ciphertext, tamaño almacenado, estado y TTL | Cliente cifra; relay conserva temporalmente |
 | Conversation | ID local/app, grupo MLS, título, política, roster de personas/dispositivos | Solo clientes y mensajes E2EE |
 | GroupState | ID MLS, epoch, transcript/context, leaf propia y secretos activos | Biblioteca MLS en almacenamiento cifrado |
-| MessageEvent | ID aleatorio, autor dispositivo, tipo, cuerpo, referencias | Cliente; validado contra autenticación MLS |
+| MessageEvent | ID local ([sección 5](#5-estado-local-y-atomicidad)), autor dispositivo, tipo, cuerpo, referencias | Cliente; validado contra autenticación MLS |
 | RouteBundle | Device ID, relay por clave de firma, mailbox, capability, clave exterior, versión, firma | Publicado por receptor dentro de intercambio autenticado; sin URLs, que provienen del `RealmEndpointList` |
 | RecoveryKit | Raíz privada cifrada, metadatos mínimos de recuperación | Custodia del usuario; distinto del backup del servidor |
 | HistoryArchive | Registros exportados y adjuntos optativos, versión y manifiesto | Archivo cifrado; sin estados MLS activos |
@@ -90,7 +90,7 @@ La base cifrada contiene contactos y sus fingerprints verificados, máximos de m
 
 **Unidad de envío:** estado MLS posterior + evento local + bytes MLS producidos + intentos de entrega persistidos. Si el cifrado exterior ocurre después, parte de esos mismos bytes persistidos; jamás se vuelve a ejecutar el envío MLS desde un snapshot previo.
 
-**Unidad de recepción:** marca de entrega procesada + cambio MLS + evento/recibo + trabajo pendiente. El ACK de transporte se emite después del commit. Los eventos de una epoch futura se pueden persistir como pendientes antes de ACK, pero no mostrarse como autenticados hasta poder validarlos.
+**Unidad de recepción:** marca de entrega procesada + cambio MLS + evento/recibo + trabajo pendiente. La marca es la que detecta una entrega repetida. El evento local no toma como suyo el ID de la entrega: su ID son los primeros 16 bytes de SHA-256 sobre la etiqueta `arveil/received-event/v1`, la longitud del ID del mailbox como `u32` big-endian, el ID del mailbox y el ID de la entrega. Lo que registra el propio dispositivo, avisos incluidos, lleva un ID aleatorio. Los eventos guardados por una versión anterior conservan el ID que tenían; si uno de ellos ya tiene el ID derivado, el evento nuevo toma uno aleatorio. El ACK de transporte se emite después del commit. Los eventos de una epoch futura se pueden persistir como pendientes antes de ACK, pero no mostrarse como autenticados hasta poder validarlos.
 
 No depender de que dos bases o dos conexiones autónomas hagan commit «casi a la vez». La prueba de viabilidad debe elegir un provider con transacción compartida o diseñar y revisar un journal durable con recuperación equivalente.
 

@@ -94,20 +94,29 @@ pub const OWN_KINDS: &[&str] = &["sent", "sent-file", "file-outgoing"];
 pub const DEVICES_CHANGED: &str = "devices-changed";
 
 /// Local notices about a conversation, not messages anybody wrote to it.
-/// They never count as unread.
+/// They never count as unread, and no archive carries them.
 pub const NOTICE_KINDS: &[&str] = &[DEVICES_CHANGED];
 
-/// The event identifier of a device-change notice: one per conversation for
-/// each manifest sequence of an identity, so accepting the same manifest
-/// again cannot announce it twice.
-pub fn notice_event_id(identity: &[u8], sequence: u64, group: &[u8]) -> Vec<u8> {
+/// These kinds as the values of an SQL `IN` list.
+pub(crate) fn sql_kinds<'a>(kinds: impl IntoIterator<Item = &'a &'a str>) -> String {
+    kinds
+        .into_iter()
+        .map(|kind| format!("'{kind}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The event identifier of what one delivery brought. The sender chooses the
+/// delivery identifier, of 1 to 32 bytes; this one always has 16 and never
+/// meets the random identifiers of what this device writes. To record an
+/// event, ask [`Delivery::event_id_for`].
+pub fn received_event_id(mailbox_id: &[u8], delivery_id: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    h.update(b"arveil/devices-changed/v1");
-    h.update((identity.len() as u32).to_be_bytes());
-    h.update(identity);
-    h.update(sequence.to_be_bytes());
-    h.update(group);
+    h.update(b"arveil/received-event/v1");
+    h.update((mailbox_id.len() as u32).to_be_bytes());
+    h.update(mailbox_id);
+    h.update(delivery_id);
     h.finalize()[..16].to_vec()
 }
 
@@ -175,12 +184,7 @@ const MARK_READ: &str = "INSERT INTO read_markers (group_id, cursor)
      ON CONFLICT(group_id) DO UPDATE SET cursor = MAX(cursor, excluded.cursor)";
 
 fn unread_count_sql() -> String {
-    let not_unread = OWN_KINDS
-        .iter()
-        .chain(NOTICE_KINDS)
-        .map(|kind| format!("'{kind}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let not_unread = sql_kinds(OWN_KINDS.iter().chain(NOTICE_KINDS));
     format!(
         "SELECT count(*) FROM events
           WHERE group_id = ?1
@@ -253,6 +257,23 @@ impl Delivery {
             Ok((mailbox, label))
         })?;
         rows.collect()
+    }
+
+    /// The identifier under which to record what a delivery brought: its
+    /// [`received_event_id`], or a random one if an event that an earlier
+    /// version stored already has it. Call inside the receive unit, after
+    /// [`Self::record_incoming`], which is what detects a repeated delivery.
+    pub fn event_id_for(
+        &self,
+        mailbox_id: &[u8],
+        delivery_id: &[u8],
+    ) -> Result<Vec<u8>, rusqlite::Error> {
+        self.conn.lock().query_row(
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM events WHERE event_id = ?1)
+                    THEN randomblob(16) ELSE ?1 END",
+            params![received_event_id(mailbox_id, delivery_id)],
+            |r| r.get(0),
+        )
     }
 
     /// Record a local event. Call inside the send or receive unit of work.

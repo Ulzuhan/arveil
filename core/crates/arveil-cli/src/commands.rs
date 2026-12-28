@@ -519,7 +519,7 @@ pub fn fetch(data_dir: &Path, bootstrap: &str) -> Result<(), CliError> {
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
                 delivery.record_event(
                     &m.mailbox_id,
-                    &item.delivery_id,
+                    &delivery.event_id_for(&m.mailbox_id, &item.delivery_id)?,
                     "received",
                     &inner.payload,
                 )?;

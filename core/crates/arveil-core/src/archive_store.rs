@@ -1,5 +1,6 @@
 //! Bounded archive access; imported files stay in the profile's encrypted DB.
 use super::Client;
+use crate::delivery::{NOTICE_KINDS, OWN_KINDS, sql_kinds};
 use crate::recovery::{ArchiveRecord, MAX_ARCHIVE_PAYLOAD_BYTES, MAX_ARCHIVE_RECORDS};
 use rusqlite::{OptionalExtension, params};
 
@@ -21,16 +22,12 @@ impl Client {
                     CASE WHEN e.kind IN ({own}) THEN (SELECT identity_id FROM identity WHERE id = 1) END)
                   AS sender_identity
             FROM events e
-            WHERE kind != '{notice}'
+            WHERE kind NOT IN ({notices})
             UNION ALL SELECT 0, a.group_id, a.event_id, kind, body, created_at, file_name, COALESCE(f.bytes, X''), f.bytes IS NOT NULL, a.sender_identity
             FROM archived_events a LEFT JOIN archived_files f USING(group_id,event_id)
             WHERE NOT EXISTS(SELECT 1 FROM events e WHERE e.group_id=a.group_id AND e.event_id=a.event_id)",
-            own = crate::delivery::OWN_KINDS
-                .iter()
-                .map(|kind| format!("'{kind}'"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            notice = crate::delivery::DEVICES_CHANGED);
+            own = sql_kinds(OWN_KINDS),
+            notices = sql_kinds(NOTICE_KINDS));
         let (count, size): (i64, i64) = conn.query_row(&format!(
             "SELECT count(*), COALESCE(sum(length(body)+length(file)+length(group_id)+length(event_id)+length(kind)+COALESCE(length(file_name),0)+COALESCE(length(sender_identity),0)+256),0) FROM ({sql})"
         ), [], |r| Ok((r.get(0)?,r.get(1)?)))?;

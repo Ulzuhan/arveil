@@ -339,6 +339,10 @@ impl Fixture {
     /// The contact sends an event of the conversation, which waits at the
     /// relay for the next sync.
     fn contact_sends(&self, relay: &Relay, kind: &str, body: &[u8]) {
+        self.contact_sends_as(relay, random_delivery_id().unwrap(), kind, body);
+    }
+    /// The same, with a delivery id that the contact chooses.
+    fn contact_sends_as(&self, relay: &Relay, delivery_id: Vec<u8>, kind: &str, body: &[u8]) {
         let device = self.contact.device().unwrap().unwrap();
         let engine = self.contact.mls_engine(device.mls_identity());
         let mut group = engine.load_group(&self.group).unwrap();
@@ -349,7 +353,6 @@ impl Fixture {
         group.write_to_storage().unwrap();
         let me = open_client(&self.config).unwrap();
         let mailbox = me.mailbox_own().unwrap().unwrap().mailbox_id;
-        let delivery_id = random_delivery_id().unwrap();
         let sealed = envelope::seal(
             &me.device().unwrap().unwrap().keys.envelope_hpke.public,
             &EnvelopeContext::new(&[7; 32], &mailbox, &delivery_id),
@@ -708,4 +711,75 @@ fn an_older_list_offered_by_the_relay_is_reported() {
     assert!(result.changes.iter().any(reported), "{:?}", result.changes);
     let known = me.peer_manifest_state(&identity).unwrap().unwrap();
     assert_eq!(known.sequence, 2);
+}
+
+#[test]
+fn what_arrives_is_kept_whatever_the_id_of_its_delivery() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let (s, _) = session(&f.config).unwrap();
+    let kept = vec![42; 16];
+    s.delivery
+        .record_event(&f.group, &kept, "sent", b"mine")
+        .unwrap();
+    let texts: [&[u8]; 3] = [b"the id of mine", b"a short id", b"a long id"];
+    for (id, text) in [kept, vec![1], vec![2; 32]].into_iter().zip(texts) {
+        f.contact_sends_as(&relay, id, "text", text);
+    }
+    let file = FileDescriptor {
+        version: attachments::VERSION,
+        blob_id: vec![1; 16],
+        read_capability: vec![2; 32],
+        file_key: vec![3; 16],
+        nonce: vec![4; 12],
+        ciphertext_hash: vec![5; 32],
+        size: 16,
+        name: "note.txt".into(),
+        mime: "text/plain".into(),
+    };
+    f.contact_sends_as(&relay, vec![3], "file", &file.encode().unwrap());
+
+    let result = f.app.sync(&relay.bootstrap()).unwrap();
+    assert_eq!(f.events("received"), texts);
+    // Whoever asked for the sync finds each event by the id it is told.
+    let told: Vec<_> = result
+        .changes
+        .into_iter()
+        .filter_map(|change| match change {
+            StateChange::MessageReceived { event_id, .. }
+            | StateChange::FileAnnounced { event_id, .. } => Some(event_id),
+            _ => None,
+        })
+        .collect();
+    let ids = |kind| s.delivery.events_of_kind(kind).unwrap();
+    let stored: Vec<_> = ids("received")
+        .into_iter()
+        .chain(ids("file-pending"))
+        .map(|row| row.0)
+        .collect();
+    assert_eq!(told, stored);
+    assert!(stored.iter().all(|id| id.len() == 16), "{stored:?}");
+    assert_eq!(f.app.export_archive().unwrap().records, 5);
+}
+
+#[test]
+fn what_arrives_is_kept_beside_the_events_of_an_earlier_version() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let (s, _) = session(&f.config).unwrap();
+    let mailbox = s.client.mailbox_own().unwrap().unwrap().mailbox_id;
+    let delivery_id = vec![9; 16];
+    // Earlier versions did not derive the id of an event, so one of theirs
+    // may have any.
+    let taken = arveil_core::delivery::received_event_id(&mailbox, &delivery_id);
+    s.delivery
+        .record_event(&f.group, &taken, "received", b"earlier")
+        .unwrap();
+    f.contact_sends_as(&relay, delivery_id, "text", b"now");
+    f.contact_sends(&relay, "text", b"later");
+    f.app.sync(&relay.bootstrap()).unwrap();
+    let texts: [&[u8]; 3] = [b"earlier", b"now", b"later"];
+    assert_eq!(f.events("received"), texts);
+    let stored = s.delivery.events_of_kind("received").unwrap();
+    assert!(stored.iter().all(|row| row.0.len() == 16), "{stored:?}");
 }

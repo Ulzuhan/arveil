@@ -400,12 +400,19 @@ fn notices_are_never_unread() {
         .record_event_by(&group, b"notice", DEVICES_CHANGED, b"", Some(&them))
         .unwrap();
     assert_eq!(delivery.unread_count(&group, Some(&[9u8; 32])).unwrap(), 0);
-    // One notice per conversation and manifest: the identifier differs by
-    // group and by sequence, and is stable.
-    let id = |sequence, group: &[u8]| notice_event_id(&[3u8; 32], sequence, group);
-    assert_eq!(id(2, &group), id(2, &group));
-    assert_ne!(id(2, &group), id(3, &group));
-    assert_ne!(id(2, &group), id(2, &[2u8; 32]));
+}
+
+#[test]
+fn a_received_event_has_an_id_of_its_own() {
+    let id = received_event_id(b"mailbox", b"delivery");
+    // The derivation that docs/DOMAIN_MODEL.md describes.
+    assert_eq!(hex::encode(&id), "c4764738bc0691239163858cee0e5b99");
+    assert_ne!(id, received_event_id(b"mailbox", b"another"));
+    assert_ne!(id, received_event_id(b"another", b"delivery"));
+    assert_ne!(id, received_event_id(b"mailboxd", b"elivery"));
+    for length in [1, 16, 32] {
+        assert_eq!(received_event_id(&[1; 16], &vec![2; length]).len(), 16);
+    }
 }
 
 /// The queries behind the chat list, an open conversation and the send
