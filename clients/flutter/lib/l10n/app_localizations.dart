@@ -905,6 +905,12 @@ abstract class AppLocalizations {
   /// {last} is empty or syncLastSuffix.
   ///
   /// In es, this message translates to:
+  /// **'Sincronización incompleta{last}'**
+  String syncIncomplete(String last);
+
+  /// {last} is empty or syncLastSuffix.
+  ///
+  /// In es, this message translates to:
   /// **'Sin conexión con tu servidor{last}'**
   String syncOffline(String last);
 
@@ -949,6 +955,42 @@ abstract class AppLocalizations {
   /// In es, this message translates to:
   /// **'El servidor no aceptó la sincronización. Tus mensajes siguen guardados en este dispositivo; comprueba los datos del servidor con quien lo administra.'**
   String get chatSyncRefused;
+
+  /// No description provided for @chatSyncIncomplete.
+  ///
+  /// In es, this message translates to:
+  /// **'El servidor no aceptó una parte de la sincronización; se volverá a intentar. Si se repite, avisa a quien lo administra.'**
+  String get chatSyncIncomplete;
+
+  /// No description provided for @chatDeviceFull.
+  ///
+  /// In es, this message translates to:
+  /// **'Un dispositivo de {name} no está recogiendo mensajes. Los que van a ese dispositivo esperan aquí y se enviarán en orden.'**
+  String chatDeviceFull(String name);
+
+  /// No description provided for @chatDevicesFull.
+  ///
+  /// In es, this message translates to:
+  /// **'Hay dispositivos de {names} que no están recogiendo mensajes. Los que van a esos dispositivos esperan aquí y se enviarán en orden.'**
+  String chatDevicesFull(String names);
+
+  /// No description provided for @ownDeviceFullTitle.
+  ///
+  /// In es, this message translates to:
+  /// **'{count, plural, =1{Un dispositivo tuyo no recoge mensajes} other{{count} dispositivos tuyos no recogen mensajes}}'**
+  String ownDeviceFullTitle(int count);
+
+  /// No description provided for @ownDeviceFull.
+  ///
+  /// In es, this message translates to:
+  /// **'{count, plural, =1{Dispositivo {ids}. Abre Arveil en él para que los reciba o, si ya no lo usas, revócalo en Dispositivos.} other{Dispositivos {ids}. Abre Arveil en ellos para que los reciban o, si ya no los usas, revócalos en Dispositivos.}}'**
+  String ownDeviceFull(int count, String ids);
+
+  /// No description provided for @ownDeviceFullLinked.
+  ///
+  /// In es, this message translates to:
+  /// **'{count, plural, =1{Dispositivo {ids}. Abre Arveil en él para que los reciba o, si ya no lo usas, revócalo desde el perfil administrador.} other{Dispositivos {ids}. Abre Arveil en ellos para que los reciban o, si ya no los usas, revócalos desde el perfil administrador.}}'**
+  String ownDeviceFullLinked(int count, String ids);
 
   /// No description provided for @chatMessagesWaiting.
   ///
@@ -2666,6 +2708,12 @@ abstract class AppLocalizations {
   /// **'Sin conexión'**
   String get offlineTitle;
 
+  /// No description provided for @syncIncompleteTitle.
+  ///
+  /// In es, this message translates to:
+  /// **'Sincronización incompleta'**
+  String get syncIncompleteTitle;
+
   /// No description provided for @syncRefusedTitle.
   ///
   /// In es, this message translates to:
@@ -2731,6 +2779,18 @@ abstract class AppLocalizations {
   /// In es, this message translates to:
   /// **'El buzón rechazó el mensaje'**
   String get mailboxRejected;
+
+  /// No description provided for @mailboxRevoked.
+  ///
+  /// In es, this message translates to:
+  /// **'Su dispositivo fue revocado y no lo recibirá'**
+  String get mailboxRevoked;
+
+  /// No description provided for @mailboxOwnWaiting.
+  ///
+  /// In es, this message translates to:
+  /// **'Pendiente de envío a otro dispositivo tuyo'**
+  String get mailboxOwnWaiting;
 
   /// No description provided for @copyText.
   ///

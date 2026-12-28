@@ -7,6 +7,11 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[path = "mailbox_tests.rs"]
 mod mailbox_tests;
+#[path = "outgoing_tests.rs"]
+mod outgoing_tests;
+
+/// The code with which the relay refuses a request, if it does.
+type Refusal = Box<dyn FnMut(&Payload) -> Option<u16> + Send>;
 
 #[derive(Default)]
 struct Probe {
@@ -27,11 +32,15 @@ struct Probe {
     acks: Mutex<Vec<usize>>,
     /// How many fetches came before each envelope sent.
     fetches_before_put: Mutex<Vec<usize>>,
-    /// Whose device list it does not manage to give.
-    no_list_of: Mutex<Vec<u8>>,
+    /// What it refuses.
+    refusal: Mutex<Option<Refusal>>,
 }
 
 impl Probe {
+    fn refusal_of(&self, request: &Payload) -> Option<u16> {
+        self.refusal.lock().unwrap().as_mut()?(request)
+    }
+
     /// The last list published by an identity, empty if there is none.
     fn manifest_of(&self, identity: &[u8]) -> Vec<u8> {
         let manifests = self.manifests.lock().unwrap();
@@ -131,6 +140,13 @@ impl Relay {
             thread: Some(thread),
         }
     }
+    /// From now on, refuse what this says.
+    fn refuses(&self, refusal: impl FnMut(&Payload) -> Option<u16> + Send + 'static) {
+        *self.probe.refusal.lock().unwrap() = Some(Box::new(refusal));
+    }
+    fn refuses_nothing(&self) {
+        *self.probe.refusal.lock().unwrap() = None;
+    }
     fn bootstrap(&self) -> String {
         format!(
             "arveil-bootstrap:v0:{}:{}:{}:{}",
@@ -167,7 +183,12 @@ async fn serve(
         let Some(frame) = channel.open(&bytes).unwrap() else {
             continue;
         };
+        let code = probe.refusal_of(&frame.payload);
         let reply = match frame.payload {
+            _ if code.is_some() => Payload::Error {
+                code: code.unwrap(),
+                message: "not now".into(),
+            },
             Payload::EndpointListGet => Payload::EndpointList {
                 signed: endpoints.clone(),
             },
@@ -202,14 +223,6 @@ async fn serve(
                 }
                 Payload::EnvelopeAccepted {
                     effective_expiry: onboarding::now() + 600,
-                }
-            }
-            Payload::ManifestGet { identity_id }
-                if identity_id == *probe.no_list_of.lock().unwrap() =>
-            {
-                Payload::Error {
-                    code: 500,
-                    message: "try later".into(),
                 }
             }
             Payload::ManifestGet { identity_id } => Payload::ManifestLatest {

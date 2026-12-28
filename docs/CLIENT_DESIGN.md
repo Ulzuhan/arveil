@@ -38,7 +38,7 @@ Welcome, step-by-step enrollment, chats, conversation, new chat, contacts, conta
 - **Compact (< 600 dp):** bottom bar with Chats, Contacts and Settings. **Medium (600–839 dp):** the same with wider margins. **Expanded (≥ 840 dp):** list and conversation side by side; from 1200 dp a group details pane may stay open.
 - Enrollment lives outside the main navigation.
 - Shortcuts (⌘ on macOS, Ctrl elsewhere): ⌘N new chat, ⌘K search chats, ⌥↑/⌥↓ previous/next chat, ⌘, settings, Esc closes a pane or dialog; on desktop Enter sends and Shift+Enter inserts a line.
-- Delivery: empty `delivery` → attention alert ("saved only on this device"); pending → clock; all `accepted…` → one check, "accepted by the server", never "read"; any `undeliverable…` → danger alert; any `expired/unknown` → attention alert. Long press or secondary click shows per-mailbox detail.
+- Delivery: empty `delivery` → attention alert ("saved only on this device"); pending → clock; all `accepted…` → one check, "accepted by the server", never "read"; any `undeliverable…` → danger alert; any `expired/unknown` → attention alert. Copies for another device of the same person (`… (own device)`) or for a revoked one (`… (device revoked)`) count only when there are no others. Long press or secondary click shows per-mailbox detail.
 - Every `AttachmentStateView` state has its own presentation; `Pending` never downloads automatically and a 403 is not presented as expiry.
 
 ## Personalization

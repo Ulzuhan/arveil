@@ -6,12 +6,12 @@ import 'package:arveil/main.dart';
 import 'package:arveil/src/conversation_controller.dart';
 import 'package:arveil/src/conversations_page.dart';
 import 'package:arveil/src/design/design.dart';
-import 'package:arveil/src/diagnostics.dart' show MailLog;
+import 'package:arveil/src/diagnostics.dart' show FailureLog, MailLog;
 import 'package:arveil/src/profile_session.dart';
 import 'package:arveil/src/rust/api/profile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'widget_test.dart' show FakeProfile, relay, synced;
+import 'widget_test.dart' show FakeProfile, full, relay, synced;
 
 HistoryEventView event(int n, {String? text}) => HistoryEventView(
   cursor: n,
@@ -334,7 +334,11 @@ void main() {
 
     unawaited(chat.sync());
     await answer(synced(read: 498, rejected: 2, more: true));
-    await answer(synced(rejected: 1, waiting: 3, waitingIn: ['group-a']));
+    final blocked = [full('group-a', 'lucia')];
+    await answer(
+      synced(rejected: 1, waiting: 3, waitingIn: ['group-a'], blocked: blocked),
+    );
+    expect(chat.blocked, blocked);
     expect(chat.waitingIn, ['group-a']);
     expect((MailLog.discarded, MailLog.waiting), (3, 3));
     // Nothing is known of what waits until the next one ends.
@@ -342,7 +346,9 @@ void main() {
     await answer(synced(read: 500, more: true));
     expect(chat.waitingIn, ['group-a']);
     expect((MailLog.discarded, MailLog.waiting), (3, 3));
+    expect(chat.blocked, blocked);
     await answer(synced(read: 1));
+    expect(chat.blocked, isEmpty);
     expect(chat.waitingIn, isEmpty);
     expect((MailLog.discarded, MailLog.waiting), (3, 0));
   });
@@ -1102,6 +1108,37 @@ void main() {
     await chat.sync();
     await tester.pumpAndSettle();
     expect(chat.syncState, SyncState.refused);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a sync that the server took in part says so and counts', (
+    tester,
+  ) async {
+    FailureLog.clear();
+    addTearDown(FailureLog.clear);
+    final profile = ChatProfile()
+      ..syncResult = synced(read: 1, failed: ['key-packages']);
+    final chat = await open(tester, profile);
+    await chat.select(null);
+    await chat.sync();
+    await tester.pumpAndSettle();
+    expect((chat.syncState, chat.mailboxRead), (SyncState.incomplete, true));
+    expect(chat.lastSynced, isNotNull);
+    expect(FailureLog.codes, contains('refused:key-packages'));
+    expect(find.text('Sincronización incompleta'), findsOneWidget);
+    expect(
+      find.text('Sincronización incompleta · última sincronización ahora'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('no aceptó una parte de la sincronización'),
+      findsOneWidget,
+    );
+    profile.syncResult = synced();
+    await chat.sync();
+    await tester.pumpAndSettle();
+    expect((chat.syncState, chat.networkError), (SyncState.synced, null));
+    expect(find.textContaining('Sincronización incompleta'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 

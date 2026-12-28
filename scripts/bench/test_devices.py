@@ -107,6 +107,27 @@ class DevicesTest(RigScenario):
         paused = self.paused(alice, phone)
         self.expect(not paused, paused)
 
+    def test_a_device_that_is_never_turned_on_stops_nobody(self):
+        alice, bob = self.rig.enroll("alice", "bob")
+        laptop = self.rig.link(alice, "laptop")
+        group = alice.start(bob, laptop)
+        bob.sync()
+        self.rig.relay.fill(laptop.mailbox)
+        for text in ("one", "two"):
+            alice.send(text)
+            bob.send(f"{text} too")
+        self.expect(bob.sync().messages == ["one", "two"], "bob did not hear from alice")
+        self.expect(alice.sync().messages == ["one too", "two too"], "alice did not hear from bob")
+
+        # Once it is retired, nothing waits for it any more.
+        alice.revoke(laptop)
+        for person in (alice, bob):
+            person.sync()
+            waiting = person.query("SELECT count(*) FROM outbox WHERE state = 'sealed'")
+            self.assertEqual(waiting, [(0,)])
+        paused = self.paused(alice, bob, group=group)
+        self.expect(not paused, paused)
+
     @pending("sending does not explain that nobody is left")
     def test_writing_to_somebody_who_lost_their_only_device_explains_it(self):
         alice, bob = self.rig.enroll("alice", "bob")

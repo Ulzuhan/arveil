@@ -4132,6 +4132,22 @@ impl SseDecode for crate::api::profile::AttachmentView {
     }
 }
 
+impl SseDecode for crate::api::profile::BlockedDeviceView {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_groupId = <String>::sse_decode(deserializer);
+        let mut var_identityId = <String>::sse_decode(deserializer);
+        let mut var_deviceId = <String>::sse_decode(deserializer);
+        let mut var_own = <bool>::sse_decode(deserializer);
+        return crate::api::profile::BlockedDeviceView {
+            group_id: var_groupId,
+            identity_id: var_identityId,
+            device_id: var_deviceId,
+            own: var_own,
+        };
+    }
+}
+
 impl SseDecode for bool {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4651,6 +4667,20 @@ impl SseDecode for Vec<crate::api::profile::ArchiveEntryView> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::profile::ArchiveEntryView>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::profile::BlockedDeviceView> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::profile::BlockedDeviceView>::sse_decode(
                 deserializer,
             ));
         }
@@ -5388,12 +5418,17 @@ impl SseDecode for crate::api::profile::SyncView {
         let mut var_rejected = <u32>::sse_decode(deserializer);
         let mut var_waiting = <u32>::sse_decode(deserializer);
         let mut var_waitingIn = <Vec<String>>::sse_decode(deserializer);
+        let mut var_blocked =
+            <Vec<crate::api::profile::BlockedDeviceView>>::sse_decode(deserializer);
+        let mut var_failed = <Vec<String>>::sse_decode(deserializer);
         return crate::api::profile::SyncView {
             processed_envelopes: var_processedEnvelopes,
             more: var_more,
             rejected: var_rejected,
             waiting: var_waiting,
             waiting_in: var_waitingIn,
+            blocked: var_blocked,
+            failed: var_failed,
         };
     }
 }
@@ -5915,6 +5950,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::profile::AttachmentView>
     for crate::api::profile::AttachmentView
 {
     fn into_into_dart(self) -> crate::api::profile::AttachmentView {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::profile::BlockedDeviceView {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.group_id.into_into_dart().into_dart(),
+            self.identity_id.into_into_dart().into_dart(),
+            self.device_id.into_into_dart().into_dart(),
+            self.own.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::profile::BlockedDeviceView
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::profile::BlockedDeviceView>
+    for crate::api::profile::BlockedDeviceView
+{
+    fn into_into_dart(self) -> crate::api::profile::BlockedDeviceView {
         self
     }
 }
@@ -6970,6 +7028,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::profile::SyncView {
             self.rejected.into_into_dart().into_dart(),
             self.waiting.into_into_dart().into_dart(),
             self.waiting_in.into_into_dart().into_dart(),
+            self.blocked.into_into_dart().into_dart(),
+            self.failed.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -7122,6 +7182,16 @@ impl SseEncode for crate::api::profile::AttachmentView {
         <crate::api::profile::AttachmentStateView>::sse_encode(self.state, serializer);
         <u64>::sse_encode(self.transferred, serializer);
         <u64>::sse_encode(self.total, serializer);
+    }
+}
+
+impl SseEncode for crate::api::profile::BlockedDeviceView {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.group_id, serializer);
+        <String>::sse_encode(self.identity_id, serializer);
+        <String>::sse_encode(self.device_id, serializer);
+        <bool>::sse_encode(self.own, serializer);
     }
 }
 
@@ -7504,6 +7574,16 @@ impl SseEncode for Vec<crate::api::profile::ArchiveEntryView> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::profile::ArchiveEntryView>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::profile::BlockedDeviceView> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::profile::BlockedDeviceView>::sse_encode(item, serializer);
         }
     }
 }
@@ -8078,6 +8158,8 @@ impl SseEncode for crate::api::profile::SyncView {
         <u32>::sse_encode(self.rejected, serializer);
         <u32>::sse_encode(self.waiting, serializer);
         <Vec<String>>::sse_encode(self.waiting_in, serializer);
+        <Vec<crate::api::profile::BlockedDeviceView>>::sse_encode(self.blocked, serializer);
+        <Vec<String>>::sse_encode(self.failed, serializer);
     }
 }
 

@@ -185,6 +185,8 @@ String bubbleLabel(
 /// anyone read the message.
 String mailboxState(AppLocalizations l10n, String state) =>
     switch (deliveryStatus([state])) {
+      _ when forRevokedDevice(state) => l10n.mailboxRevoked,
+      DeliveryStatus.pending when forOwnDevice(state) => l10n.mailboxOwnWaiting,
       DeliveryStatus.accepted => l10n.deliveryAccepted,
       DeliveryStatus.rejected => l10n.mailboxRejected,
       DeliveryStatus.expired => l10n.deliveryExpired,

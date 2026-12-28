@@ -34,6 +34,7 @@ Flutter → puente Rust ─┴→ arveil-app → arveil-core
 | Exclusión transaccional | [SharedConn::unit_of_work](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-core/src/storage.rs) mantiene un mutex reentrante durante toda la transacción; los callbacks de almacenamiento MLS pueden utilizar la misma conexión. `Client.conn` es privado. |
 | Transporte con límites de tiempo | [carrier.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/carrier.rs) limita conexión, handshake, petición y cierre. Un timeout de petición elimina el socket y el estado Noise. Se exige reconexión. |
 | Lectura del buzón | Una sincronización empieza por el principio del buzón, pide páginas hasta que una llega vacía y confirma cada página, en grupos de hasta 100 sobres, antes de pedir la siguiente. Así lee también lo que llega mientras tanto, y lo ya leído queda leído aunque se corte la conexión. Los relays anteriores no limitan una página por tamaño y cierran la conexión cuando no cabe en un marco; por eso, si se corta al pedir una página de 50, la sincronización conecta de nuevo y lee los 50 sobres siguientes de tres en tres, que siempre caben; si se corta con una página pequeña, termina. Lo que se escribe mientras tanto se envía entre páginas. Una sincronización se detiene cuando ha terminado con 500 sobres, sin contar los que esperan algo, y avisa de que pueden quedar más: la app y `chat sync` inician entonces otra en el acto, y una revocación o un cierre que esperaban pasan entre las dos. |
+| Envío de un sobre | Una operación envía la cola de salida por mailbox ([qué significa cada respuesta](PROTOCOL.md#qué-hace-el-remitente-con-cada-respuesta)). A un mailbox que no acepta nada se le pregunta una vez, sus sobres esperan en orden, y la operación termina bien y dice de quién es: `chat send` escribe los dispositivos y la app nombra a la persona tras la sincronización siguiente. Aceptar una invitación es la excepción: informa del límite y queda pendiente hasta que se vuelve a aceptar, cuando su sobre ya puede salir. |
 | Recepción de un sobre | [receive.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/receive.rs) decide, sin red, si un sobre se aplica, se rechaza o queda en espera ([reglas y límites](PROTOCOL.md#qué-hace-un-cliente-con-cada-sobre)). Cada uno va en su propia unidad de trabajo, que se deshace si no se aplica; un rechazo se registra en otra. Solo un fallo de este dispositivo termina la sincronización. `chat sync` imprime una línea por cada sobre rechazado o en espera; la app los cuenta. |
 | Descargas recuperables | Un error de transporte conserva `file-pending` y el archivo `.part`; una sincronización posterior puede reanudar. No se convierte ese fallo transitorio en indisponibilidad definitiva. Un archivo que este dispositivo no puede escribir, por falta de espacio por ejemplo, también queda pendiente. Los mensajes se confirman antes de descargar ningún archivo, así que ninguno de los dos fallos los retiene. |
 | Alta y vinculación reutilizables | [onboarding.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/onboarding.rs) contiene identidad, inscripción, grants y emparejamiento. [link.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-cli/src/link.rs) es presentación. |
@@ -578,15 +579,22 @@ Evidencia:
   dice quién escribió los perdidos si no puede ser otra persona.
 - **Estado de sincronización.** El controlador de conversaciones mantiene una
   proyección solo de presentación: nunca sincronizado, sincronizando,
-  sincronizado (con la hora del último éxito), sin conexión, rechazado o no
-  guardado. Solo un error de transporte tipado cuenta como sin conexión. Un error
+  sincronizado (con la hora del último éxito), incompleto, sin conexión,
+  rechazado o no guardado. Solo un error de transporte tipado cuenta como sin conexión. Un error
   de almacenamiento, de archivos o de falta de espacio (`NoSpace`) es de este
   dispositivo y se muestra como tal; cualquier otro fallo viene de un servidor
   que respondió. La pantalla muestra una línea sobre la última sincronización
   correcta y nunca afirma que algo se haya entregado. Si una sincronización se
   detiene en su límite, el controlador inicia otra en el acto y el estado sigue
   siendo sincronizando. Una conversación abierta con mensajes que esperan un
-  cambio del grupo lo dice hasta que se puedan leer.
+  cambio del grupo lo dice hasta que se puedan leer. Incompleto significa que se
+  leyó el buzón y el servidor rechazó otra parte de la sincronización; cuál se
+  anota en el informe de diagnóstico. También lo dice la página Dispositivos, y
+  `chat sync` termina entonces con un error. Una conversación también nombra a
+  quienes tienen un dispositivo con el buzón lleno. Cuando es propio, la lista
+  de chats dice que se abra Arveil en él o se revoque, y lleva hasta allí desde
+  el perfil administrador. Los avisos de esa lista se desplazan con los
+  chats y no se muestran durante una búsqueda.
 
 Evidencia:
 

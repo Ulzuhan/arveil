@@ -25,6 +25,22 @@ void main() {
       DeliveryStatus.rejected,
     );
     expect(deliveryStatus(['expired/unknown']), DeliveryStatus.expired);
+    // Neither one's own device nor a revoked one says how the others stand.
+    const own = 'queued (own device)';
+    const revoked = 'undeliverable (device revoked)';
+    for (final (copies, status) in [
+      ([own, 'accepted', revoked], DeliveryStatus.accepted),
+      ([own, 'queued'], DeliveryStatus.pending),
+      ([revoked, 'undeliverable (mailbox refused)'], DeliveryStatus.rejected),
+      ([own], DeliveryStatus.pending),
+      ([revoked], DeliveryStatus.rejected),
+      // The only one it was for is gone, and one's own device has it.
+      (['accepted (own device)', revoked], DeliveryStatus.rejected),
+      (['expired/unknown (own device)', 'accepted'], DeliveryStatus.accepted),
+      (['expired/unknown (own device)'], DeliveryStatus.expired),
+    ]) {
+      expect(deliveryStatus(copies), status, reason: '$copies');
+    }
     for (final status in DeliveryStatus.values) {
       expect(
         DeliveryIcon.label(currentStrings, status),

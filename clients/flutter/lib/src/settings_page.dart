@@ -91,6 +91,17 @@ class SessionScreen extends StatelessWidget {
   );
 }
 
+/// The devices of this identity, where an administrator revokes them.
+Route<void> devicesRoute(ProfileSession session) => MaterialPageRoute(
+  builder: (_) => DevicesPage(
+    profile: session.profile!,
+    bootstrap: session.setup!.bootstrap!,
+    onChanged: () async {
+      if (session.isOpen) await session.refresh();
+    },
+  ),
+);
+
 /// The identity kit screen: export, confirm the key was saved, or postpone.
 Route<void> kitRoute(ProfileSession session, KitFiles files) =>
     MaterialPageRoute(
@@ -115,12 +126,16 @@ class SettingsPage extends StatelessWidget {
     required this.session,
     required this.kitFiles,
     required this.onClose,
+    required this.onDevices,
     this.notifications,
     this.androidNotifications,
   });
   final ProfileSession session;
   final KitFiles kitFiles;
   final VoidCallback onClose;
+
+  /// Opens the devices of this person.
+  final VoidCallback onDevices;
   final DesktopNotifications? notifications;
   final AndroidNotifications? androidNotifications;
 
@@ -231,22 +246,7 @@ class SettingsPage extends StatelessWidget {
                               key: const Key('open-devices'),
                               icon: Icons.devices_outlined,
                               title: l10n.manageDevices,
-                              onTap: busy
-                                  ? null
-                                  : () => _push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) => DevicesPage(
-                                          profile: session.profile!,
-                                          bootstrap: setup.bootstrap!,
-                                          onChanged: () async {
-                                            if (session.isOpen) {
-                                              await session.refresh();
-                                            }
-                                          },
-                                        ),
-                                      ),
-                                    ),
+                              onTap: busy ? null : onDevices,
                             ),
                             if (setup.administrator)
                               SettingsRow(

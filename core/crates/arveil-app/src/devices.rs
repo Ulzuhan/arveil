@@ -274,11 +274,7 @@ pub(super) async fn revoke(
             });
         }
     }
-    let n = publish_pending(config, &s, &mut conn).await?;
-    record_change(StateChange::EnvelopesPublished {
-        count: n,
-        pending: false,
-    });
+    publish_pending(config, &s, &mut conn).await?;
     conn.close().await;
     Ok(())
 }

@@ -18,13 +18,26 @@ SyncView synced({
   int rejected = 0,
   int waiting = 0,
   List<String> waitingIn = const [],
+  List<BlockedDeviceView> blocked = const [],
+  List<String> failed = const [],
 }) => SyncView(
   processedEnvelopes: read,
   more: more,
   rejected: rejected,
   waiting: waiting,
   waitingIn: waitingIn,
+  blocked: blocked,
+  failed: failed,
 );
+
+/// A device that does not collect what is sent to it in a conversation.
+BlockedDeviceView full(String group, String identity, {bool own = false}) =>
+    BlockedDeviceView(
+      groupId: group,
+      identityId: identity,
+      deviceId: own ? 'other-device' : 'device-$identity',
+      own: own,
+    );
 
 class FakeProfile implements Profile {
   SetupView state = const SetupView(

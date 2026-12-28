@@ -56,16 +56,13 @@ class AttachmentCard extends StatelessWidget {
             ? context.l10n.attachmentTransferring
             : context.l10n.attachmentTransferInterrupted,
       AttachmentStateView.ready => context.l10n.attachmentDownloaded,
-      AttachmentStateView.sent =>
-        event.delivery.isEmpty
-            ? context.l10n.deliveryNoRecipients
-            : event.delivery.every((s) => s.startsWith('accepted'))
-            ? context.l10n.deliveryAccepted
-            : event.delivery.any((s) => s.startsWith('undeliverable'))
-            ? context.l10n.deliveryRejected
-            : event.delivery.any((s) => s == 'expired/unknown')
-            ? context.l10n.deliveryExpired
-            : context.l10n.attachmentReady,
+      AttachmentStateView.sent => switch (deliveryStatus(event.delivery)) {
+        DeliveryStatus.none => context.l10n.deliveryNoRecipients,
+        DeliveryStatus.pending => context.l10n.attachmentReady,
+        DeliveryStatus.accepted => context.l10n.deliveryAccepted,
+        DeliveryStatus.rejected => context.l10n.deliveryRejected,
+        DeliveryStatus.expired => context.l10n.deliveryExpired,
+      },
       AttachmentStateView.cancelled => context.l10n.attachmentCancelled,
       AttachmentStateView.unavailable => context.l10n.attachmentUnavailable,
       AttachmentStateView.expired => context.l10n.attachmentExpiredOnRelay,

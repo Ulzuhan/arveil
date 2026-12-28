@@ -515,7 +515,7 @@ async fn accept(
         name: c.card_name().map_err(storage_error("name"))?,
         invitation: Some(op.id.clone().into()),
     };
-    start_with_operation(
+    let mut outgoing = start_with_operation(
         config,
         &realm.bootstrap(),
         &[text.as_str()],
@@ -532,10 +532,11 @@ async fn accept(
         .delivery
         .notification_counts(&op.id, unix_now())
         .map_err(storage_error("invitation delivery"))?;
-    if pending > 0 || failed > 0 {
-        return Err(failure("contact route unavailable"));
-    }
     let parsed = parse_route(&text)?;
+    if pending > 0 || failed > 0 {
+        let why = outgoing.blocked.remove(&parsed.mailbox_id);
+        return Err(why.unwrap_or_else(|| failure("contact route unavailable")));
+    }
     c.unit_of_work(|| {
         c.contact_route_save(&parsed.identity_id, &parsed.device_id, &text)?;
         if let Ok(Card::Invitation {

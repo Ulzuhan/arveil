@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:arveil/src/conversations_page.dart';
 import 'package:arveil/src/design/design.dart';
+import 'package:arveil/src/devices_page.dart';
 import 'package:arveil/src/rust/api/profile.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'chat_list_test.dart' show ListProfile, chatWith, peer;
 import 'navigation_test.dart' show desktop, openHome, phone;
+import 'widget_test.dart' show destination, full, relay, synced;
 
 final now = DateTime.now();
 int seconds(DateTime at) => at.millisecondsSinceEpoch ~/ 1000;
@@ -57,6 +59,48 @@ class HistoryProfile extends ListProfile {
     int? before,
     required int limit,
   }) async => HistoryPageView(events: events, next: null);
+}
+
+/// Another device of this person collects nothing until it is revoked.
+class AbandonedProfile extends HistoryProfile {
+  AbandonedProfile(super.rows, super.events, {bool administrator = true}) {
+    state = SetupView(
+      stage: SetupStage.ready,
+      administrator: administrator,
+      recoveryWarning: false,
+      kitStale: false,
+      kitSavedAt: 1790000000,
+      bootstrap: relay,
+    );
+    // Once for each conversation where it is.
+    final blocked = [full('g', 'me', own: true), full('h', 'me', own: true)];
+    syncResult = synced(blocked: blocked);
+  }
+  bool revoked = false;
+
+  @override
+  Future<DeviceInventoryView> devices() async => DeviceInventoryView(
+    administrator: state.administrator,
+    manifestSequence: BigInt.two,
+    unknownActive: 0,
+    unknownRevoked: 0,
+    devices: [
+      ManagedDeviceView(
+        deviceId: 'other-device',
+        current: false,
+        revoked: revoked,
+      ),
+    ],
+  );
+
+  @override
+  Future<void> revokeDevice({
+    required String bootstrap,
+    required String deviceId,
+  }) async {
+    revoked = true;
+    syncResult = synced();
+  }
 }
 
 final group = chatWith('g', [peer('lucia', 'Lucía'), peer('pablo', 'Pablo')]);
@@ -181,7 +225,13 @@ void main() {
         'mine',
         now,
         own: true,
-        delivery: const ['accepted', 'undeliverable (mailbox refused)'],
+        delivery: const [
+          'accepted',
+          'undeliverable (mailbox refused)',
+          'undeliverable (device revoked)',
+          'queued (own device)',
+          'accepted (relay keeps it until 9) (own device)',
+        ],
       ),
     ]);
     await tester.tap(find.text('text mine'), buttons: kSecondaryButton);
@@ -190,9 +240,15 @@ void main() {
     expect(find.text('Buzón 1'), findsOneWidget);
     expect(
       find.text('Aceptado por el servidor · lectura sin confirmar'),
-      findsOneWidget,
+      findsNWidgets(2),
     );
-    expect(find.text('El buzón rechazó el mensaje'), findsOneWidget);
+    for (final state in [
+      'El buzón rechazó el mensaje',
+      'Su dispositivo fue revocado y no lo recibirá',
+      'Pendiente de envío a otro dispositivo tuyo',
+    ]) {
+      expect(find.text(state), findsOneWidget);
+    }
     await tester.tap(find.text('Copiar texto'));
     await tester.pumpAndSettle();
     expect(copied, 'text mine');
@@ -242,6 +298,149 @@ void main() {
     expect(find.byKey(const Key('conversation-offline')), findsOneWidget);
     expect(find.text('Sin conexión'), findsOneWidget);
     expect(find.byType(Composer), findsOneWidget);
+  });
+
+  testWidgets('a conversation says whose device collects no messages', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final profile = HistoryProfile(
+      [
+        group,
+        chatWith('h', [peer('lucia', 'Lucía')]),
+      ],
+      [message('a1', now)],
+    )..syncResult = synced(blocked: [full('g', 'lucia')]);
+    await openHome(tester, phone, profile: profile);
+    final notice = find.byKey(const Key('device-full'));
+    expect(notice, findsNothing, reason: 'it speaks of one conversation');
+    await tester.tap(find.byKey(const Key('conversation-g')));
+    await tester.pumpAndSettle();
+    final said = find.text(
+      'Un dispositivo de Lucía no está recogiendo mensajes. Los que van a ese '
+      'dispositivo esperan aquí y se enviarán en orden.',
+    );
+    expect(find.descendant(of: notice, matching: said), findsOneWidget);
+    expect(tester.getSemantics(said), isSemantics(isLiveRegion: true));
+    semantics.dispose();
+
+    final chat = tester
+        .widget<ConversationsPage>(find.byType(ConversationsPage))
+        .controller;
+    final both = [full('g', 'pablo'), full('g', 'lucia')];
+    profile.syncResult = synced(blocked: both);
+    await chat.sync();
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Hay dispositivos de Lucía, Pablo que no están'),
+      findsOneWidget,
+    );
+    await chat.select('h');
+    await tester.pumpAndSettle();
+    expect(find.text('text a1'), findsOneWidget);
+    expect(notice, findsNothing);
+  });
+
+  testWidgets('somebody without a name is said by their identifier', (
+    tester,
+  ) async {
+    final row = chatWith('g', [peer('x', '4f3a91c2', named: false)]);
+    final profile = HistoryProfile([row], [message('a1', now)])
+      ..syncResult = synced(blocked: [full('g', 'x')]);
+    await openHome(tester, phone, profile: profile);
+    await tester.tap(find.byKey(const Key('conversation-g')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Un dispositivo de 4f3a91c2 no'), findsOne);
+  });
+
+  final revoke = [
+    find.byKey(const Key('revoke-other-device')),
+    find.byKey(const Key('confirm-device-revocation')),
+  ];
+
+  testWidgets('a device of ones own that collects no messages can be revoked', (
+    tester,
+  ) async {
+    final profile = AbandonedProfile([group], [message('a1', now)]);
+    await openHome(tester, phone, profile: profile);
+    final notice = find.byKey(const Key('own-device-full'));
+    expect(notice, findsOneWidget);
+    expect(find.text('Un dispositivo tuyo no recoge mensajes'), findsOneWidget);
+    expect(
+      find.text(
+        'Dispositivo other-device. Abre Arveil en él para que los reciba o, si '
+        'ya no lo usas, revócalo en Dispositivos.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('conversation-g')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('device-full')), findsNothing);
+    await tester.tap(find.byTooltip('Volver a conversaciones'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('open-own-devices')));
+    await tester.pumpAndSettle();
+    expect(find.byType(DevicesPage), findsOneWidget);
+    for (final button in revoke) {
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(profile.revoked, isTrue);
+    expect(notice, findsNothing);
+  });
+
+  testWidgets('its notice goes when it is revoked from the settings', (
+    tester,
+  ) async {
+    final profile = AbandonedProfile([group], [message('a1', now)]);
+    await openHome(tester, phone, profile: profile);
+    await tester.tap(destination('Ajustes'));
+    await tester.pumpAndSettle();
+    final devices = find.byKey(const Key('open-devices'));
+    await tester.ensureVisible(devices);
+    for (final button in [devices, ...revoke]) {
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(destination('Chats'));
+    await tester.pumpAndSettle();
+    expect(profile.revoked, isTrue);
+    expect(find.byKey(const Key('own-device-full')), findsNothing);
+  });
+
+  testWidgets('a linked device says where the other one is revoked', (
+    tester,
+  ) async {
+    final profile = AbandonedProfile([group], const [], administrator: false)
+      ..syncResult = synced(
+        blocked: [
+          full('g', 'me', own: true),
+          const BlockedDeviceView(
+            groupId: 'g',
+            identityId: 'me',
+            deviceId: 'tablet',
+            own: true,
+          ),
+        ],
+      );
+    await openHome(tester, phone, profile: profile);
+    expect(
+      find.text('2 dispositivos tuyos no recogen mensajes'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining(
+        'Dispositivos other-device, tablet. Abre Arveil en ellos para que los '
+        'reciban o, si ya no los usas, revócalos desde el perfil administrador',
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('open-own-devices')), findsNothing);
   });
 
   testWidgets('an empty conversation invites the first message', (

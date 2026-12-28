@@ -25,6 +25,7 @@ CLI → `arveil-app` → `arveil-core`; Flutter calls the same application layer
 | Transactions | [SharedConn](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-core/src/storage.rs) holds a reentrant mutex throughout transactions, allowing MLS storage callbacks. `Client.conn` is private. |
 | Transport | [Carrier](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/carrier.rs) bounds connection, handshake, requests and close. Request timeout discards websocket/Noise and requires reconnection. |
 | Reading the mailbox | One sync starts at the beginning of the mailbox, asks for pages until one comes empty, and acknowledges each page, in groups of up to 100 envelopes, before it asks for the next. What arrives meanwhile is read too, and what was read stays read if the connection is lost. Earlier relays do not limit a page by size and close the connection when it does not fit in a frame, so if a request for a page of 50 loses the connection, the sync connects again and reads the next 50 envelopes three at a time, which always fit; losing the connection on a small page ends it. What is written meanwhile is sent between pages. A sync stops when it is done with 500 envelopes, not counting those that wait for something, and says that there may be more: the app and `chat sync` then start another at once, and a revocation or a close that was waiting goes in between. |
+| Sending an envelope | One operation sends the outbox by mailbox ([what each answer means](PROTOCOL.md#what-the-sender-does-with-each-answer)). A mailbox that takes nothing is asked once, its envelopes wait in order, and the operation succeeds and says whose it is: `chat send` prints the devices, and the app names the person after the next sync. Accepting an invitation is the exception: it reports the limit and stays pending until it is accepted again, once its envelope can go out. |
 | Receiving an envelope | [receive.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/receive.rs) decides without a network whether an envelope is applied, refused or left waiting ([rules and limits](PROTOCOL.md#what-a-client-does-with-each-envelope)). Each one goes in a unit of work of its own, undone unless it is applied; a refusal is recorded in another. Only a failure of this device ends the sync. `chat sync` prints a line for each envelope refused or waiting; the app counts them. |
 | Resumable downloads | Transport failure retains `file-pending` and `.part` for subsequent sync; it is not treated as permanent unavailability. A file that this device cannot write, for lack of space for example, stays pending too. Messages are acknowledged before any file is downloaded, so neither failure holds them back. |
 | Reusable onboarding | [Onboarding](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/onboarding.rs) owns identity, enrollment, grants and pairing; [CLI link](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-cli/src/link.rs) presents results. |
@@ -536,13 +537,20 @@ Evidence:
   names who wrote the lost ones only if it can be nobody else.
 - **Sync status.** The conversation controller keeps a presentation-only
   projection: never synced, syncing, synced (with the time of the last
-  success), offline, refused or not saved. Only a typed transport error counts
+  success), incomplete, offline, refused or not saved. Only a typed transport error counts
   as offline. A failure of storage, of files or of space (`NoSpace`) is this
   device's and is shown as such; any other failure comes from a server that
   answered. The screen shows one line about the last successful sync and never
   claims delivery. If a sync stops at its limit, the controller starts
   another at once and the state stays syncing. An open conversation with
   messages that wait for a group change says so until they can be read.
+  Incomplete means that the mailbox was read and the server refused another
+  part of the sync; which one goes to the diagnostic report. The Devices page
+  says it too, and `chat sync` then ends with an error. A conversation also
+  names the people with a device whose mailbox is full. When it is one's own,
+  the chat list says to open Arveil on it or revoke it, and leads there from
+  the administration profile. The notices of that list scroll with the chats, and
+  are not shown during a search.
 
 Evidence:
 

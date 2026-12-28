@@ -167,16 +167,28 @@ class UnreadBadge extends StatelessWidget {
 /// is no "read": the protocol does not carry it.
 enum DeliveryStatus { none, pending, accepted, rejected, expired }
 
-/// The status for the per-mailbox states Rust reports.
+/// The copy for a device that was revoked, which nobody waits for.
+bool forRevokedDevice(String state) => state.endsWith('(device revoked)');
+
+/// A copy for another device of this person.
+bool forOwnDevice(String state) => state.endsWith('(own device)');
+
+/// The status for the per-mailbox states Rust reports. When there are
+/// copies for others, those two do not say how the message stands.
 DeliveryStatus deliveryStatus(List<String> delivery) {
   if (delivery.isEmpty) return DeliveryStatus.none;
-  if (delivery.any((s) => s.startsWith('undeliverable'))) {
+  final others = [
+    for (final s in delivery)
+      if (!forRevokedDevice(s) && !forOwnDevice(s)) s,
+  ];
+  final copies = others.isEmpty ? delivery : others;
+  if (copies.any((s) => s.startsWith('undeliverable'))) {
     return DeliveryStatus.rejected;
   }
-  if (delivery.any((s) => s == 'expired/unknown')) {
+  if (copies.any((s) => s.startsWith('expired/unknown'))) {
     return DeliveryStatus.expired;
   }
-  if (delivery.every((s) => s.startsWith('accepted'))) {
+  if (copies.every((s) => s.startsWith('accepted'))) {
     return DeliveryStatus.accepted;
   }
   return DeliveryStatus.pending;

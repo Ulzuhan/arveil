@@ -507,6 +507,11 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String syncIncomplete(String last) {
+    return 'Sincronización incompleta$last';
+  }
+
+  @override
   String syncOffline(String last) {
     return 'Sin conexión con tu servidor$last';
   }
@@ -540,6 +545,57 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get chatSyncRefused =>
       'El servidor no aceptó la sincronización. Tus mensajes siguen guardados en este dispositivo; comprueba los datos del servidor con quien lo administra.';
+
+  @override
+  String get chatSyncIncomplete =>
+      'El servidor no aceptó una parte de la sincronización; se volverá a intentar. Si se repite, avisa a quien lo administra.';
+
+  @override
+  String chatDeviceFull(String name) {
+    return 'Un dispositivo de $name no está recogiendo mensajes. Los que van a ese dispositivo esperan aquí y se enviarán en orden.';
+  }
+
+  @override
+  String chatDevicesFull(String names) {
+    return 'Hay dispositivos de $names que no están recogiendo mensajes. Los que van a esos dispositivos esperan aquí y se enviarán en orden.';
+  }
+
+  @override
+  String ownDeviceFullTitle(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count dispositivos tuyos no recogen mensajes',
+      one: 'Un dispositivo tuyo no recoge mensajes',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String ownDeviceFull(int count, String ids) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Dispositivos $ids. Abre Arveil en ellos para que los reciban o, si ya no los usas, revócalos en Dispositivos.',
+      one:
+          'Dispositivo $ids. Abre Arveil en él para que los reciba o, si ya no lo usas, revócalo en Dispositivos.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String ownDeviceFullLinked(int count, String ids) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Dispositivos $ids. Abre Arveil en ellos para que los reciban o, si ya no los usas, revócalos desde el perfil administrador.',
+      one:
+          'Dispositivo $ids. Abre Arveil en él para que los reciba o, si ya no lo usas, revócalo desde el perfil administrador.',
+    );
+    return '$_temp0';
+  }
 
   @override
   String get chatMessagesWaiting =>
@@ -1630,6 +1686,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get offlineTitle => 'Sin conexión';
 
   @override
+  String get syncIncompleteTitle => 'Sincronización incompleta';
+
+  @override
   String get syncRefusedTitle => 'Sincronización rechazada';
 
   @override
@@ -1673,6 +1732,12 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get mailboxRejected => 'El buzón rechazó el mensaje';
+
+  @override
+  String get mailboxRevoked => 'Su dispositivo fue revocado y no lo recibirá';
+
+  @override
+  String get mailboxOwnWaiting => 'Pendiente de envío a otro dispositivo tuyo';
 
   @override
   String get copyText => 'Copiar texto';
