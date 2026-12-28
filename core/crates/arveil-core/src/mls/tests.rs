@@ -2,8 +2,8 @@
 //! Remove, application messages, policy enforcement, transactional units.
 
 use mls_rs::error::MlsError;
-use mls_rs::group::ReceivedMessage;
-use mls_rs::{MlsMessage, client_builder::MlsConfig, group::Group};
+use mls_rs::group::{CommitBuilder, ReceivedMessage};
+use mls_rs::{ExtensionList, MlsMessage, client_builder::MlsConfig, group::Group};
 use mls_rs_core::group::GroupStateStorage;
 
 use super::*;
@@ -376,29 +376,283 @@ fn a_device_retired_in_one_conversation_still_coordinates_another() {
     );
 }
 
-/// Build a commit from bob's identity using a client with *default* rules,
-/// joined from the same Welcome and sharing bob's key package table so the
-/// Welcome decrypts. Simulates a dishonest or buggy client.
-fn rogue_commit_from<C: MlsConfig>(bob: &Peer<C>, welcome: &MlsMessage) -> MlsMessage {
-    use mls_rs::Client;
+/// A client with the identity, the keys and the groups of a peer, and with
+/// *default* rules. Simulates a dishonest or buggy client.
+fn without_rules<C: MlsConfig>(peer: &Peer<C>) -> mls_rs::Client<impl MlsConfig + use<C>> {
     use mls_rs::identity::basic::BasicIdentityProvider;
     use mls_rs_crypto_rustcrypto::RustCryptoProvider;
 
-    let client = Client::builder()
+    mls_rs::Client::builder()
         .identity_provider(BasicIdentityProvider)
         .crypto_provider(RustCryptoProvider::default())
-        .key_package_repo(store::SqliteKeyPackageStore::new(bob.conn.clone()))
-        .group_state_storage(store::SqliteGroupStore::new(bob.conn.clone()))
-        .psk_store(store::SqlitePskStore::new(bob.conn.clone()))
+        .key_package_repo(store::SqliteKeyPackageStore::new(peer.conn.clone()))
+        .group_state_storage(store::SqliteGroupStore::new(peer.conn.clone()))
+        .psk_store(store::SqlitePskStore::new(peer.conn.clone()))
         .extension_type(policy::GROUP_POLICY_EXTENSION_TYPE)
         .signing_identity(
-            bob.identity.signing_identity.clone(),
-            bob.identity.secret.clone(),
+            peer.identity.signing_identity.clone(),
+            peer.identity.secret.clone(),
             CIPHERSUITE,
         )
-        .build();
-    let (mut g, _) = client.join_group(None, welcome, None).unwrap();
+        .build()
+}
+
+/// A commit that bob, joined from the same Welcome, may not make.
+fn rogue_commit_from<C: MlsConfig>(bob: &Peer<C>, welcome: &MlsMessage) -> MlsMessage {
+    let (mut g, _) = without_rules(bob).join_group(None, welcome, None).unwrap();
     g.commit_builder().build().unwrap().commit_message
+}
+
+/// A group that the first peer starts with the others and all of them keep.
+fn stored_group<C: MlsConfig>(first: &Peer<C>, others: &[&Peer<C>]) -> Vec<u8> {
+    let mut group = first.engine.create_group().unwrap();
+    let mut commit = group.commit_builder();
+    for other in others {
+        let package = other.engine.key_package().unwrap();
+        commit = commit.add_member(package).unwrap();
+    }
+    let commit = commit.build().unwrap();
+    group.apply_pending_commit().unwrap();
+    group.write_to_storage().unwrap();
+    for other in others {
+        let mut joined = other.engine.join(&commit.welcome_messages[0]).unwrap();
+        joined.write_to_storage().unwrap();
+    }
+    group.group_id().to_vec()
+}
+
+/// Who is in a group, by leaf, and whether it still has its policy.
+fn members<C: MlsConfig>(group: &Group<C>) -> (Vec<String>, bool) {
+    let policy = group.context().extensions.get_as::<GroupPolicy>().unwrap();
+    let members = group.roster().members().into_iter().map(|member| {
+        let name = member.signing_identity.credential.as_basic().unwrap();
+        String::from_utf8(name.identifier.clone()).unwrap()
+    });
+    (members.collect(), policy.is_some())
+}
+
+/// Bob proposes to change the group in every way he can.
+fn proposals_of_bob(bob: &mut Group<impl MlsConfig>, newcomer: MlsMessage) -> [MlsMessage; 4] {
+    [
+        bob.propose_add(newcomer, Vec::new()),
+        bob.propose_remove(2, Vec::new()),
+        bob.propose_update(Vec::new()),
+        bob.propose_group_context_extensions(ExtensionList::new(), Vec::new()),
+    ]
+    .map(Result::unwrap)
+}
+
+#[test]
+fn a_change_has_only_what_its_committer_decides() {
+    let [alice, bob, carol, dave, erin] = ["alice", "bob", "carol", "dave", "erin"].map(peer);
+    let id = stored_group(&alice, &[&bob, &carol]);
+    let mut of_bob = bob.engine.load_group(&id).unwrap();
+    let mut of_alice = alice.engine.load_group(&id).unwrap();
+    for proposal in proposals_of_bob(&mut of_bob, dave.engine.key_package().unwrap()) {
+        of_alice.process_incoming_message(proposal).unwrap();
+    }
+    let change = of_alice
+        .commit_builder()
+        .add_member(erin.engine.key_package().unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+    of_alice.apply_pending_commit().unwrap();
+    let expected = (
+        ["alice", "bob", "carol", "erin"].map(String::from).to_vec(),
+        true,
+    );
+    assert_eq!(members(&of_alice), expected);
+    // It is the same for who knows of the proposals and for who does not.
+    let mut of_carol = carol.engine.load_group(&id).unwrap();
+    for group in [&mut of_bob, &mut of_carol] {
+        let change = change.commit_message.clone();
+        group.process_incoming_message(change).unwrap();
+        assert_eq!(members(group), expected);
+    }
+}
+
+#[test]
+fn what_an_earlier_version_kept_of_a_proposal_is_left_behind() {
+    let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(peer);
+    let id = stored_group(&alice, &[&bob, &carol]);
+    let mut of_bob = bob.engine.load_group(&id).unwrap();
+    let proposals = proposals_of_bob(&mut of_bob, dave.engine.key_package().unwrap());
+    of_bob.write_to_storage().unwrap();
+    for member in [&alice, &carol] {
+        let mut group = member.engine.load_group(&id).unwrap();
+        for proposal in proposals.clone() {
+            group.process_incoming_message(proposal).unwrap();
+        }
+        group.write_to_storage().unwrap();
+    }
+    // MLS lets nobody write while there is a proposal.
+    for member in [&alice, &bob, &carol] {
+        let mut group = member.engine.load_group(&id).unwrap();
+        let text = group.encrypt_application_message(b"hi", Default::default());
+        assert!(text.is_ok(), "{:?}", text.err());
+    }
+    let mut group = alice.engine.load_group(&id).unwrap();
+    let change = group.commit_builder().build().unwrap();
+    assert!(change.unused_proposals.is_empty());
+    group.apply_pending_commit().unwrap();
+    let expected = (["alice", "bob", "carol"].map(String::from).to_vec(), true);
+    assert_eq!(members(&group), expected);
+}
+
+/// A change with something else in it than members to add or remove.
+fn with<'a, C: MlsConfig>(
+    what: &str,
+    commit: CommitBuilder<'a, C>,
+    epoch: u64,
+) -> CommitBuilder<'a, C> {
+    let policy = |leaf| {
+        let mut extensions = ExtensionList::new();
+        extensions
+            .set_from(GroupPolicy::lowest_active_leaf(leaf))
+            .unwrap();
+        extensions
+    };
+    match what {
+        "no policy" => commit.set_group_context_ext(ExtensionList::new()),
+        "another policy" => commit.set_group_context_ext(policy(1)),
+        "the same policy" => commit.set_group_context_ext(policy(0)),
+        "a shared key" => commit.add_resumption_psk(epoch),
+        "another group" => commit.reinit(
+            None,
+            mls_rs::ProtocolVersion::MLS_10,
+            CIPHERSUITE,
+            policy(0),
+        ),
+        other => panic!("{other}"),
+    }
+    .unwrap()
+}
+
+/// The policy did not let it because of what the change has.
+fn is_forbidden<T>(outcome: Result<T, MlsError>) -> bool {
+    match outcome {
+        Err(MlsError::MlsRulesError(error)) => matches!(
+            error.inner_dyn_error().downcast_ref::<PolicyError>(),
+            Some(PolicyError::ForbiddenProposal { .. })
+        ),
+        _ => false,
+    }
+}
+
+#[test]
+fn a_change_with_anything_else_in_it_is_neither_made_nor_accepted() {
+    for what in [
+        "no policy",
+        "another policy",
+        "the same policy",
+        "a shared key",
+        "another group",
+    ] {
+        let [alice, bob] = ["alice", "bob"].map(peer);
+        let id = stored_group(&alice, &[&bob]);
+        let mut own = alice.engine.load_group(&id).unwrap();
+        let epoch = own.current_epoch();
+        let made = with(what, own.commit_builder(), epoch).build();
+        assert!(is_forbidden(made), "{what}: made");
+        assert!(!own.has_pending_commit(), "{what}");
+
+        let mut rogue = without_rules(&alice).load_group(&id).unwrap();
+        let change = with(what, rogue.commit_builder(), epoch).build().unwrap();
+        let mut group = bob.engine.load_group(&id).unwrap();
+        let before = members(&group);
+        let accepted = group.process_incoming_message(change.commit_message);
+        assert!(is_forbidden(accepted), "{what}: accepted");
+        assert_eq!((group.current_epoch(), members(&group)), (epoch, before));
+    }
+}
+
+#[test]
+fn a_change_that_names_a_proposal_sent_before_is_refused() {
+    let [alice, bob, carol] = ["alice", "bob", "carol"].map(peer);
+    let id = stored_group(&alice, &[&bob, &carol]);
+    // Whose proposal it was makes no difference: somebody may not have it.
+    for own in [false, true] {
+        let mut rogue = without_rules(&alice).load_group(&id).unwrap();
+        let mut of_bob = without_rules(&bob).load_group(&id).unwrap();
+        let proposer = if own { &mut rogue } else { &mut of_bob };
+        let proposal = proposer.propose_remove(2, Vec::new()).unwrap();
+        let mut knows = bob.engine.load_group(&id).unwrap();
+        if !own {
+            rogue.process_incoming_message(proposal.clone()).unwrap();
+        }
+        knows.process_incoming_message(proposal).unwrap();
+        let change = rogue.commit_builder().build().unwrap().commit_message;
+        assert!(is_forbidden(knows.process_incoming_message(change.clone())));
+        let mut group = carol.engine.load_group(&id).unwrap();
+        let error = group.process_incoming_message(change).unwrap_err();
+        assert!(matches!(error, MlsError::ProposalNotFound), "{error:?}");
+    }
+}
+
+#[test]
+fn what_a_change_has_is_judged_before_who_makes_it() {
+    let [alice, bob, carol] = ["alice", "bob", "carol"].map(peer);
+    let id = stored_group(&alice, &[&bob, &carol]);
+    let mut of_carol = carol.engine.load_group(&id).unwrap();
+    // It would not be valid from the coordinator either.
+    let mut rogue = without_rules(&bob).load_group(&id).unwrap();
+    let change = with("no policy", rogue.commit_builder(), 0)
+        .build()
+        .unwrap();
+    assert!(is_forbidden(
+        of_carol.process_incoming_message(change.commit_message)
+    ));
+
+    // The successor has to remove by itself the device before its own.
+    mark_revoked(&bob, b"alice");
+    let mut of_bob = bob.engine.load_group(&id).unwrap();
+    let proposal = of_carol.propose_remove(0, Vec::new()).unwrap();
+    of_bob.process_incoming_message(proposal).unwrap();
+    let error = of_bob.commit_builder().build().unwrap_err().to_string();
+    assert!(
+        error.contains("must also remove the revoked leaf 0"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_kind_of_proposal_of_ones_own_is_no_exception() {
+    use mls_rs::group::Sender;
+    use mls_rs::group::proposal::{CustomProposal, Proposal, ProposalType};
+    use mls_rs::mls_rules::{CommitDirection, ProposalBundle, ProposalSource};
+    use mls_rs_codec::MlsDecode;
+
+    // The library itself refuses them, while no member says it knows them.
+    let by_reference = ProposalSource::mls_decode(&mut &[2, 1, 7][..]).unwrap();
+    for (source, sent) in [(ProposalSource::ByValue, None), (by_reference, Some(0))] {
+        for direction in [CommitDirection::Send, CommitDirection::Receive] {
+            let custom = CustomProposal::new(ProposalType::new(0xF001), Vec::new());
+            let mut proposals = ProposalBundle::default();
+            proposals.add(Proposal::Custom(custom), Sender::Member(0), source.clone());
+            let decided = policy::decided_by(0, direction, proposals);
+            if direction == CommitDirection::Send && sent.is_some() {
+                assert_eq!(decided.map(|left| left.length()).ok(), sent);
+            } else {
+                assert!(matches!(
+                    decided,
+                    Err(PolicyError::ForbiddenProposal { .. })
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn nobody_joins_by_their_own_means() {
+    let [alice, bob, dave] = ["alice", "bob", "dave"].map(peer);
+    let id = stored_group(&alice, &[&bob]);
+    let mut group = bob.engine.load_group(&id).unwrap();
+    let info = group.group_info_message_allowing_ext_commit(true).unwrap();
+    let joining = without_rules(&dave).external_commit_builder().unwrap();
+    let (_, change) = joining.build(info).unwrap();
+    let error = group.process_incoming_message(change).unwrap_err();
+    assert!(error.to_string().contains("external commits"), "{error}");
 }
 
 #[test]

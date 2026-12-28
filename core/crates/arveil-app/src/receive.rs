@@ -182,13 +182,17 @@ pub(crate) fn classify_mls(error: MlsError, context: &MlsContext) -> Failure {
             | PolicyError::MissingPolicy
             | PolicyError::UnsupportedVersion(_)
             | PolicyError::RevokedLeafNotRemoved { .. }
-            | PolicyError::ExternalCommit
             | PolicyError::Extension(_) => forbidden(refusal.to_string()),
+            // Whoever may change the group, and whatever arrives later.
+            PolicyError::ExternalCommit | PolicyError::ForbiddenProposal { .. } => {
+                Failure::Reject(RejectReason::Policy(refusal.to_string()))
+            }
             PolicyError::Storage(_) => unreachable!("a local failure"),
         };
     }
     match error {
-        MlsError::ProposalNotFound => forbidden(error.to_string()),
+        // It names a proposal, and none is kept.
+        MlsError::ProposalNotFound => Failure::Reject(RejectReason::Policy(error.to_string())),
         MlsError::GroupNotFound => Failure::Wait(WaitReason::UnknownGroup),
         MlsError::InvalidEpoch | MlsError::EpochNotFound => {
             Failure::Reject(RejectReason::OldEpoch(epoch))

@@ -5374,6 +5374,8 @@ fn queue_text(config: &ProfileConfig, text: &str, group: Option<&str>) -> Result
                 Default::default(),
             )
             .map_err(protocol_error("mls encrypt"))?;
+        #[cfg(feature = "tamper")]
+        let msg = tamper::proposal(&mut group)?.unwrap_or(msg);
         group
             .write_to_storage()
             .map_err(storage_error("mls persist"))?;
@@ -5736,10 +5738,10 @@ fn handle_mls<C: MlsConfig>(
                     committer: c.committer,
                     epoch: group.current_epoch(),
                 }),
-                other => Ok(StateChange::MlsMessageProcessed {
-                    group_id: gid,
-                    description: format!("mls message {other:?} processed"),
-                }),
+                // Undone with the rest: nothing else changes a conversation.
+                _ => Err(Failure::Reject(RejectReason::Policy(
+                    "neither a message nor a change".into(),
+                ))),
             }
         }
         other => Err(Failure::Reject(RejectReason::Envelope(format!(
@@ -5985,7 +5987,15 @@ impl<C: MlsConfig> Receiver for MailReceiver<'_, C> {
             }
             let msg = self.open(item).map_err(Failure::Reject)?;
             group = msg.group_id().map(<[u8]>::to_vec);
-            change = is_group_change(&msg);
+            let content = content_type(&msg);
+            change = content == Some(ContentType::Commit);
+            // Whoever changes a conversation decides alone what changes. Kept,
+            // it would end up in that change, and until then MLS would let
+            // this device write nothing.
+            if content == Some(ContentType::Proposal) {
+                let reason = "a proposal on its own changes nothing".into();
+                return Err(Failure::Reject(RejectReason::Policy(reason)));
+            }
             let now = group.as_ref().and_then(|group| self.epochs.get(group));
             if let (Some(now), Some(epoch)) = (now, msg.epoch())
                 && epoch > *now
@@ -6049,17 +6059,12 @@ impl<C: MlsConfig> Receiver for MailReceiver<'_, C> {
 }
 
 /// What a message says of itself, before it is checked.
-fn is_group_change(msg: &MlsMessage) -> bool {
-    matches!(
-        msg.description(),
-        MlsMessageDescription::PrivateProtocolMessage {
-            content_type: ContentType::Commit,
-            ..
-        } | MlsMessageDescription::PublicProtocolMessage {
-            content_type: ContentType::Commit,
-            ..
-        }
-    )
+fn content_type(msg: &MlsMessage) -> Option<ContentType> {
+    match msg.description() {
+        MlsMessageDescription::PrivateProtocolMessage { content_type, .. }
+        | MlsMessageDescription::PublicProtocolMessage { content_type, .. } => Some(content_type),
+        _ => None,
+    }
 }
 
 /// Tell the relay what this device is done with, which it can then delete.

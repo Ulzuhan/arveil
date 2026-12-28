@@ -594,10 +594,9 @@ fn a_forbidden_change_is_refused_once_the_lists_are_checked() {
         blocking,
         direction: CommitDirection::Receive,
     };
-    let forbidden: [fn() -> MlsError; 7] = [
+    let forbidden: [fn() -> MlsError; 5] = [
         || by_policy(PolicyError::MissingPolicy),
         || by_policy(PolicyError::UnsupportedVersion(9)),
-        || by_policy(PolicyError::ExternalCommit),
         || by_policy(PolicyError::Extension("cut".into())),
         || {
             by_policy(PolicyError::RevokedLeafNotRemoved {
@@ -613,7 +612,6 @@ fn a_forbidden_change_is_refused_once_the_lists_are_checked() {
                 direction: CommitDirection::Receive,
             })
         },
-        || MlsError::ProposalNotFound,
     ];
     for error in forbidden {
         let reason = refused(error(), CONTEXT);
@@ -624,6 +622,29 @@ fn a_forbidden_change_is_refused_once_the_lists_are_checked() {
     for context in [CONTEXT, unchecked] {
         let reason = waits(by_policy(below(1)), context);
         assert_eq!(reason, WaitReason::CommitterBlocked(1));
+    }
+}
+
+#[test]
+fn a_change_that_nobody_could_make_is_refused_at_once() {
+    // No list makes it valid.
+    for manifests_fresh in [false, true] {
+        for error in [
+            by_policy(PolicyError::ExternalCommit),
+            by_policy(PolicyError::ForbiddenProposal {
+                committer: 0,
+                found: "a proposal of type 4".into(),
+                direction: CommitDirection::Receive,
+            }),
+            MlsError::ProposalNotFound,
+        ] {
+            let context = MlsContext {
+                manifests_fresh,
+                ..CONTEXT
+            };
+            let reason = refused(error, context);
+            assert!(matches!(reason, RejectReason::Policy(_)), "{reason:?}");
+        }
     }
 }
 

@@ -106,6 +106,24 @@ class TamperTest(RigScenario):
         output = bob.sync()
         self.expect(output.messages == ["from alice"] and bob.waiting == 0, output.shown)
 
+    def test_a_proposal_of_a_member_changes_nothing_and_stops_nobody(self):
+        alice, bob, carol = self.rig.enroll("alice", "bob", "carol")
+        eve = self.rig.enroll("eve", cli=self.rig.tampering_cli)
+        group = alice.start(bob, eve)
+        bob.sync(), eve.sync()
+        eve.send("x", env={"ARVEIL_TAMPER": f"propose={bob.device}"})
+        for person in (alice, bob):
+            self.assertEqual(person.waiting, 1, "nothing was proposed")
+            output = person.sync()
+            self.expect(output.values("rejected") and person.waiting == 0, output.shown)
+        paused = self.paused(alice, bob, eve)
+        self.expect(not paused, paused)
+        # Alice coordinates the conversation: only what she decides changes.
+        alice.add(carol)
+        paused = self.paused(alice, bob, eve, carol)
+        self.expect(not paused, paused)
+        self.expect(alice.conversations == [group], "it is not the same conversation")
+
     def test_an_invitation_with_the_id_of_a_conversation_does_not_replace_it(self):
         alice, bob = self.rig.enroll("alice", "bob")
         eve = self.rig.enroll("eve", cli=self.rig.tampering_cli)
@@ -140,7 +158,8 @@ class TamperTest(RigScenario):
 
     def test_a_request_that_is_not_understood_is_an_error(self):
         alice, _ = self.pair(self.rig.tampering_cli)
-        for value in ("repeat", "repeat=all", "delivery=id", "unreadable=some", "group=id", "nothing we know"):
+        for value in ("repeat", "repeat=all", "delivery=id", "unreadable=some", "group=id", "propose=id",
+                      "nothing we know"):
             answer = alice.sync(ok=None, env={"ARVEIL_TAMPER": value})
             self.expect(not answer.ok and "is not an operation" in answer.text, answer.shown)
 

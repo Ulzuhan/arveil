@@ -8,8 +8,13 @@
 //! was revoked by a manifest it verified under that identity's own root.
 //! There is no election and no relay sequencing: the committer is a
 //! function of state every member already validates.
+//!
+//! A commit has only what its committer decided: members to add and to
+//! remove, inside the commit itself. MLS would also let any member send a
+//! proposal for the committer to take up.
 
 use mls_rs::MlsRules;
+use mls_rs::group::proposal::{BorrowedProposal, Proposal};
 use mls_rs::group::{GroupContext, Roster};
 use mls_rs::mls_rules::{
     CommitDirection, CommitOptions, CommitSource, DefaultMlsRules, EncryptionOptions,
@@ -77,6 +82,14 @@ pub enum PolicyError {
     },
     #[error("external commits are not accepted in this profile")]
     ExternalCommit,
+    #[error(
+        "commit from leaf {committer} refused: it may only add and remove members, and it has {found} ({direction:?})"
+    )]
+    ForbiddenProposal {
+        committer: u32,
+        found: String,
+        direction: CommitDirection,
+    },
     #[error("policy extension unreadable: {0}")]
     Extension(String),
     /// Not a matter of the commit: this device cannot say who is revoked.
@@ -125,6 +138,37 @@ fn device_of(m: &Member) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// Only what the committer decided. What others proposed is left out of a
+/// commit of this device, so that nobody keeps it from making one. A commit
+/// that arrives is judged as a whole: every member has to do the same with it,
+/// and not all of them may have a proposal that it only names.
+pub(super) fn decided_by(
+    committer: u32,
+    direction: CommitDirection,
+    mut proposals: ProposalBundle,
+) -> Result<ProposalBundle, PolicyError> {
+    if direction == CommitDirection::Send {
+        proposals.retain(|p| Ok::<_, PolicyError>(p.is_by_value()))?;
+        proposals.retain_custom(|p| Ok::<_, PolicyError>(p.is_by_value()))?;
+    }
+    for p in proposals.iter_proposals() {
+        let found = match p.proposal {
+            _ if p.is_by_reference() => "a proposal sent apart".into(),
+            BorrowedProposal::Add(_) | BorrowedProposal::Remove(_) => continue,
+            other => format!(
+                "a proposal of type {}",
+                *Proposal::from(other).proposal_type()
+            ),
+        };
+        return Err(PolicyError::ForbiddenProposal {
+            committer,
+            found,
+            direction,
+        });
+    }
+    Ok(proposals)
+}
+
 impl PolicyRules {
     /// Rules backed by this device's store, so revocations are known.
     pub fn new(conn: SharedConn) -> Self {
@@ -165,6 +209,9 @@ impl MlsRules for PolicyRules {
             CommitSource::ExistingMember(m) => m.index,
             CommitSource::NewMember(_) => return Err(PolicyError::ExternalCommit),
         };
+        // Before who may commit: a removal that somebody else proposed must not
+        // count as one of this committer.
+        let proposals = decided_by(committer, direction, proposals)?;
         // Every leaf below the committer must be revoked *and* removed by
         // this very commit. With no lower leaf, the committer is the lowest
         // active one and may commit freely.
