@@ -174,6 +174,10 @@ const STATES_FOR_EVENT: &str =
 const PENDING: &str =
     "SELECT id, mailbox_id, delivery_id, event_id, hpke_enc, ciphertext, state, attempts
      FROM outbox WHERE state = 'sealed' ORDER BY id";
+const PENDING_IDS: &str = "SELECT id, mailbox_id FROM outbox WHERE state = 'sealed' ORDER BY id";
+const SEALED: &str =
+    "SELECT id, mailbox_id, delivery_id, event_id, hpke_enc, ciphertext, state, attempts
+     FROM outbox WHERE id = ?1 AND state = 'sealed'";
 const EVENTS_COUNT: &str = "SELECT count(*) FROM events WHERE group_id = ?1";
 const EVENTS_PAGE: &str =
     "SELECT id, event_id, kind, body, created_at, sender_device, sender_identity
@@ -195,6 +199,19 @@ fn unread_count_sql() -> String {
             AND kind NOT IN ({not_unread})
             AND (?2 IS NULL OR sender_identity IS NULL OR sender_identity != ?2)"
     )
+}
+
+fn outbox_row(r: &rusqlite::Row<'_>) -> Result<OutboxRow, rusqlite::Error> {
+    Ok(OutboxRow {
+        id: r.get(0)?,
+        mailbox_id: r.get(1)?,
+        delivery_id: r.get(2)?,
+        event_id: r.get(3)?,
+        hpke_enc: r.get(4)?,
+        ciphertext: r.get(5)?,
+        state: r.get(6)?,
+        attempts: r.get(7)?,
+    })
 }
 
 pub struct Delivery {
@@ -319,19 +336,25 @@ impl Delivery {
     pub fn pending(&self) -> Result<Vec<OutboxRow>, rusqlite::Error> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(PENDING)?;
-        let rows = stmt.query_map([], |r| {
-            Ok(OutboxRow {
-                id: r.get(0)?,
-                mailbox_id: r.get(1)?,
-                delivery_id: r.get(2)?,
-                event_id: r.get(3)?,
-                hpke_enc: r.get(4)?,
-                ciphertext: r.get(5)?,
-                state: r.get(6)?,
-                attempts: r.get(7)?,
-            })
-        })?;
+        let rows = stmt.query_map([], outbox_row)?;
         rows.collect()
+    }
+
+    /// The rows of [`Self::pending`] without their bytes: `(id, mailbox)`. A
+    /// device that never reads its mail may leave thousands.
+    pub fn pending_ids(&self) -> Result<Vec<(i64, Vec<u8>)>, rusqlite::Error> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(PENDING_IDS)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// One row, if it is still to be published.
+    pub fn sealed(&self, id: i64) -> Result<Option<OutboxRow>, rusqlite::Error> {
+        self.conn
+            .lock()
+            .query_row(SEALED, params![id], outbox_row)
+            .optional()
     }
 
     pub fn mark_attempt(&self, id: i64) -> Result<(), rusqlite::Error> {
@@ -342,9 +365,10 @@ impl Delivery {
         Ok(())
     }
 
-    /// The relay refused this envelope for good (revoked capability, gone
-    /// mailbox). The row stays for the history; it is never retried and
-    /// never counted as delivered.
+    /// This envelope will never go out: the relay refused it for good (every
+    /// known capability rejected, too large) or its device was revoked. The
+    /// row stays for the history; it is never retried and never counted as
+    /// delivered.
     pub fn mark_undeliverable(&self, id: i64) -> Result<(), rusqlite::Error> {
         self.conn.lock().execute(
             "UPDATE outbox SET state = 'undeliverable' WHERE id = ?1",

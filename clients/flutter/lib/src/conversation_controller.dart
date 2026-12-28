@@ -16,6 +16,9 @@ enum SyncState {
   never,
   syncing,
   synced,
+
+  /// The mailbox was read, and the server refused something else.
+  incomplete,
   offline,
   refused,
 
@@ -38,6 +41,7 @@ String syncStatusText(SyncState state, DateTime? lastSynced, DateTime now) {
     SyncState.never => s.syncNever,
     SyncState.syncing => s.syncSyncing,
     SyncState.synced => s.syncSynced(since(lastSynced ?? now)),
+    SyncState.incomplete => s.syncIncomplete(last),
     SyncState.offline => s.syncOffline(last),
     SyncState.refused => s.syncRefused(last),
     SyncState.localFailure => s.syncLocalFailure(last),
@@ -69,6 +73,10 @@ class ConversationController extends ChangeNotifier {
   SyncState networkProblem = SyncState.offline;
   SyncState syncState = SyncState.never;
 
+  /// Whether the last sync read the whole mailbox.
+  bool get mailboxRead =>
+      syncState == SyncState.synced || syncState == SyncState.incomplete;
+
   /// When the last sync this controller ran succeeded. Presentation only:
   /// a new screen starts without one.
   DateTime? lastSynced;
@@ -76,6 +84,10 @@ class ConversationController extends ChangeNotifier {
   /// Conversations with messages that this device cannot read yet, as the
   /// last whole sync found them.
   List<String> waitingIn = [];
+
+  /// The devices that do not collect what is sent to them, as the last whole
+  /// sync found them.
+  List<BlockedDeviceView> blocked = [];
   String? notice;
   bool _disposed = false;
   // Null means no lifecycle state has arrived during the initial local read.
@@ -441,6 +453,12 @@ class ConversationController extends ChangeNotifier {
             lastSynced = DateTime.now();
             syncState = SyncState.synced;
             waitingIn = result.waitingIn;
+            blocked = result.blocked;
+            if (result.failed.isNotEmpty) {
+              result.failed.forEach(FailureLog.recordRefused);
+              syncState = networkProblem = SyncState.incomplete;
+              networkError = currentStrings.chatSyncIncomplete;
+            }
           }
         } catch (failure) {
           FailureLog.record(failure);

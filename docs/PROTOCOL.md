@@ -178,6 +178,24 @@ The transport semantics are **at least once**. The visible result must be idempo
 - The realm sends a `mailbox_wakeup` frame over the channel to announce availability; fetching allows recovering lost notices. Every sync starts at the beginning of the queue, which only holds what was not acknowledged, so it also reads what a relay restored from a copy brings back. The cursor is the position within one sync, not a proof of group ordering.
 - Content deleted by the user is not resent without an explicit policy. TTL and a missing ACK leave an expired/unknown state, not "delivered".
 
+### What the sender does with each answer
+
+Each mailbox goes its own way: what happens with one keeps neither the others from their envelopes nor this device from reading its own mail.
+
+| Answer of the relay | Result |
+|---|---|
+| Accepted | The sender records the effective expiry and goes on with the next envelope |
+| 403, write capability rejected | It tries the other capabilities that its conversations give for that mailbox. If all of them are rejected, the envelope is `undeliverable` |
+| 409, another body under that delivery ID; 410, gone; 413, too large | The envelope is `undeliverable`, since the same one would get the same answer. The next one goes on |
+| 429, full mailbox; any other error, such as 500 | The envelope waits, and so do the next ones for that mailbox: none may arrive before the group change it needs. The next sync tries again, in the same order |
+| None: no route is known for that mailbox | They wait in the same way, until a route arrives |
+| None: the sender knows that the device with that mailbox was revoked | The relay is not asked, whether or not it knows it too. The envelope is `undeliverable` |
+| 401, not a member; lost connection | Nothing more is asked on that connection, and everything stays queued |
+
+An application says whose mailbox is full, once per operation: its device has stopped reading its mail. For another device of the same person, it also says where to revoke it.
+
+The relay may also refuse the other parts of a sync: publishing a revocation, giving the device lists, or keeping key packages. The sync says which, goes on to read the mailbox, and the next one tries again. Without the device lists, a group change that this device cannot explain waits for them.
+
 ### What a client does with each envelope
 
 An envelope is applied, refused or left waiting, and none of the three keeps the next one from being read. A refused envelope is recorded and acknowledged, so the relay deletes it. One that waits stays at the relay, and every sync tries it again.

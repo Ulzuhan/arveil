@@ -220,6 +220,19 @@ pub struct SyncView {
     pub waiting: u32,
     /// The conversations of this profile that some of those belong to.
     pub waiting_in: Vec<String>,
+    /// The devices whose mailbox is full, once for each conversation where
+    /// they are. What this one sends them waits here, in order.
+    pub blocked: Vec<BlockedDeviceView>,
+    /// The parts of the sync that the relay refused, by name.
+    pub failed: Vec<String>,
+}
+
+pub struct BlockedDeviceView {
+    pub group_id: String,
+    pub identity_id: String,
+    pub device_id: String,
+    /// Another device of this identity.
+    pub own: bool,
 }
 
 /// Why a profile could not be opened.
@@ -1755,6 +1768,8 @@ fn sync_view(result: &arveil_app::OperationResult) -> SyncView {
         rejected: 0,
         waiting: 0,
         waiting_in: Vec::new(),
+        blocked: Vec::new(),
+        failed: Vec::new(),
     };
     for change in &result.changes {
         match change {
@@ -1769,6 +1784,21 @@ fn sync_view(result: &arveil_app::OperationResult) -> SyncView {
                 {
                     view.waiting_in.push(group);
                 }
+            }
+            arveil_app::StateChange::MailboxBlocked {
+                full: true,
+                devices,
+                ..
+            } => view
+                .blocked
+                .extend(devices.iter().map(|device| BlockedDeviceView {
+                    group_id: hex(&device.group_id),
+                    identity_id: hex(&device.identity_id),
+                    device_id: hex(&device.device_id),
+                    own: device.own,
+                })),
+            arveil_app::StateChange::SyncStepFailed { step, .. } => {
+                view.failed.push(step.name().into());
             }
             _ => {}
         }
@@ -2264,6 +2294,40 @@ mod tests {
         assert_eq!((view.processed_envelopes, view.more), (3, false));
         assert_eq!((view.rejected, view.waiting), (2, 4));
         assert_eq!(view.waiting_in, ["0101", "0202"]);
+    }
+
+    #[test]
+    fn a_sync_says_whose_mailbox_is_full_and_what_the_relay_refused() {
+        let blocked = |full, group| arveil_app::StateChange::MailboxBlocked {
+            mailbox_id: vec![9; 16],
+            full,
+            reason: "reason".into(),
+            devices: vec![arveil_app::BlockedDevice {
+                group_id: vec![group],
+                identity_id: vec![2],
+                device_id: vec![3],
+                own: group == 1,
+            }],
+        };
+        let view = sync_view(&arveil_app::OperationResult {
+            changes: vec![
+                arveil_app::StateChange::SyncStepFailed {
+                    step: arveil_app::SyncStep::KeyPackages,
+                    reason: "reason".into(),
+                },
+                blocked(true, 1),
+                blocked(true, 4),
+                blocked(false, 5),
+            ],
+            ..Default::default()
+        });
+        let whose: Vec<_> = view
+            .blocked
+            .iter()
+            .map(|b| (&*b.group_id, &*b.identity_id, &*b.device_id, b.own))
+            .collect();
+        assert_eq!(whose, [("01", "02", "03", true), ("04", "02", "03", false)]);
+        assert_eq!(view.failed, ["key-packages"]);
     }
 
     #[test]

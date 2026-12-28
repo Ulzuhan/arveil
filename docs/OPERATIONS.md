@@ -109,9 +109,9 @@ The quotas that matter for storage are per mailbox and per identity, and they on
 
 These are the defaults. Set `-max-conns-per-addr` above what one household needs, or people behind the same address will refuse each other: each device holds one connection while the app is open and, with background notices, another one all day.
 
-A mailbox holds at most 4,000 envelopes and 256 MiB waiting for one device. Beyond that, new ones are refused with 429 and the sender keeps them, until the device reads its mail or the oldest expire.
+A mailbox holds at most 4,000 envelopes and 256 MiB waiting for one device. Beyond that, new ones are refused with 429 and the sender keeps them, until the device reads its mail or the oldest expire. Nobody else is affected: the sender's app goes on with the other mailboxes and tells its user whose device is not collecting messages. If it is another one of theirs, it says to open Arveil on it, or to revoke it.
 
-A refused rendezvous, by the per-address limit or the global cap, is answered with 429. The app then says the server is limiting pairing attempts from that network and to wait up to ten minutes before generating another code, since a retry inside the window is refused the same way. That wording assumes the default `-pairing-window`; keep it at 10m or less, or tell your users. People behind one address, such as a household or a mobile carrier's shared address, share the per-address budget. Other 429s (a full mailbox, the blob quota) reach the app as a limit reached, not as bad data.
+A refused rendezvous, by the per-address limit or the global cap, is answered with 429. The app then says the server is limiting pairing attempts from that network and to wait up to ten minutes before generating another code, since a retry inside the window is refused the same way. That wording assumes the default `-pairing-window`; keep it at 10m or less, or tell your users. People behind one address, such as a household or a mobile carrier's shared address, share the per-address budget. Other 429s reach the app as a limit reached, not as bad data: the blob quota, the limits on invitations, and a full mailbox when somebody accepts an invitation from its owner. In that last case the invitation stays pending and can be accepted again.
 
 ## Backups
 

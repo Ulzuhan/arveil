@@ -74,7 +74,7 @@ use arveil_core::channel::codec::{EnvelopeItem, Payload};
 use arveil_core::client::{
     Client, ClientError, Conversation, OwnMailbox, Peer, StoredDevice, StoredRealm,
 };
-use arveil_core::delivery::{Delivery, EventSender, PagedEvent};
+use arveil_core::delivery::{Delivery, EventSender, OutboxRow, PagedEvent};
 use arveil_core::envelope::{self, EnvelopeContext, EnvelopeError, KIND_MLS};
 use arveil_core::identity::IdentityError;
 use arveil_core::mls::{Engine, GROUP_ID_LEN, JoinError};
@@ -683,6 +683,21 @@ pub enum StateChange {
         delivery_id: Vec<u8>,
         reason: String,
     },
+    /// A mailbox takes nothing for now. What this device has for it waits
+    /// here, and goes out in order when it does.
+    MailboxBlocked {
+        mailbox_id: Vec<u8>,
+        /// Its device is not reading what waits for it at the relay.
+        full: bool,
+        reason: String,
+        devices: Vec<BlockedDevice>,
+    },
+    /// The relay refused one part of a sync, which went on without it. The
+    /// next one tries again.
+    SyncStepFailed {
+        step: SyncStep,
+        reason: String,
+    },
     /// The totals of every page the sync read.
     SyncCompleted {
         fetched: usize,
@@ -767,6 +782,40 @@ pub enum StateChange {
         group_id: Vec<u8>,
         description: String,
     },
+}
+
+/// Whose mailbox it is, as one conversation says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockedDevice {
+    pub group_id: Vec<u8>,
+    pub identity_id: Vec<u8>,
+    pub device_id: Vec<u8>,
+    /// Another device of this identity, and not revoked.
+    pub own: bool,
+}
+
+/// What a sync does besides reading the mailbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncStep {
+    /// Tell the relay which devices this one revoked.
+    Revocations,
+    /// Send what waits in the outbox.
+    Messages,
+    /// Ask for the newest device list of each person.
+    DeviceLists,
+    /// Leave enough key packages for others to start conversations with.
+    KeyPackages,
+}
+
+impl SyncStep {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Revocations => "revocations",
+            Self::Messages => "messages",
+            Self::DeviceLists => "device-lists",
+            Self::KeyPackages => "key-packages",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3925,17 +3974,15 @@ fn history_event(
     row: PagedEvent,
     now: i64,
 ) -> Result<HistoryEvent, CliError> {
-    let delivery_states = if row.kind == "sent" || row.kind == "sent-file" {
+    let copies = if row.kind == "sent" || row.kind == "sent-file" {
         session
             .delivery
             .states_for_event(&row.event_id, now)
             .map_err(storage_error("states"))?
-            .into_iter()
-            .map(|(mailbox_id, state)| DeliveryState { mailbox_id, state })
-            .collect()
     } else {
         Vec::new()
     };
+    let delivery_states = delivery_states(session, group, copies)?;
     let by = attribution(session, group, &row)?;
     let notice = match row.kind.as_str() {
         arveil_core::delivery::DEVICES_CHANGED => {
@@ -3957,6 +4004,47 @@ fn history_event(
         own: by.own,
         notice,
     })
+}
+
+/// How each copy of an event stands, and whose it is when that explains it: a
+/// device that was revoked, or another one of this person. Neither tells
+/// whether the message reached the others.
+fn delivery_states(
+    session: &LocalRead,
+    group: &[u8],
+    copies: Vec<(Vec<u8>, String)>,
+) -> Result<Vec<DeliveryState>, CliError> {
+    let went_out = |state: &str| state.starts_with("accepted");
+    // Nothing to explain, as in almost every event.
+    if copies.iter().all(|(_, state)| went_out(state)) {
+        let states = copies.into_iter();
+        return Ok(states
+            .map(|(mailbox_id, state)| DeliveryState { mailbox_id, state })
+            .collect());
+    }
+    let conversation = session.client.conversation(group);
+    let peers = conversation
+        .map_err(storage_error("conversation"))?
+        .map_or_else(Vec::new, |conversation| conversation.peers);
+    let states = copies.into_iter().map(|(mailbox_id, mut state)| {
+        // Any member may write a route, so one is not enough to say whose a
+        // mailbox is if another one says something else.
+        let all = |says: &dyn Fn(&Peer) -> bool| {
+            let mut devices = peers
+                .iter()
+                .filter(|peer| peer.mailbox.as_ref() == Some(&mailbox_id))
+                .peekable();
+            devices.peek().is_some() && devices.all(says)
+        };
+        let waits = state == "queued" || state.starts_with("undeliverable");
+        if waits && all(&|peer| peer.revoked) {
+            state = "undeliverable (device revoked)".into();
+        } else if all(&|peer| session.identity_id.as_ref() == Some(&peer.identity)) {
+            state.push_str(" (own device)");
+        }
+        DeliveryState { mailbox_id, state }
+    });
+    Ok(states.collect())
 }
 
 /// Who wrote a stored event, as a screen needs it.
@@ -4381,26 +4469,6 @@ fn enqueue_for_all(
     Ok(out)
 }
 
-/// Write capability for a mailbox, from any conversation that knows it.
-fn write_cap_for(s: &Session, mailbox: &[u8]) -> Result<Vec<u8>, CliError> {
-    for c in s
-        .client
-        .conversations()
-        .map_err(storage_error("conversations"))?
-    {
-        for p in c.peers {
-            if p.mailbox.as_deref() == Some(mailbox)
-                && let Some(cap) = p.write_cap
-            {
-                return Ok(cap);
-            }
-        }
-    }
-    Err(CliError::Domain(
-        "no write capability for a pending envelope".into(),
-    ))
-}
-
 /// Requested envelope expiry: the configured seconds from now, or 0 to
 /// accept the relay's default. The relay may shorten it and reports the
 /// effective value, which the outbox records.
@@ -4417,67 +4485,239 @@ fn requested_expiry(config: &ProfileConfig) -> u64 {
         .unwrap_or(0)
 }
 
-/// Publish every pending outbox row. Retransmissions reuse stored bytes.
+/// Sends the outbox during one operation, which may do it several times.
+#[derive(Default)]
+struct Outgoing {
+    accepted: usize,
+    /// The mailboxes that take nothing for now, and why.
+    blocked: HashMap<Vec<u8>, CliError>,
+    /// What the relay said of each write capability it rejected, by mailbox
+    /// and capability. It is not asked about them again.
+    rejected: HashMap<(Vec<u8>, Vec<u8>), String>,
+}
+
+impl Outgoing {
+    /// Send every pending envelope, the oldest first. Retransmissions reuse
+    /// the stored bytes.
+    ///
+    /// When a mailbox takes nothing for now, what goes after for it waits too:
+    /// a message must not arrive before the group change it needs. The other
+    /// mailboxes go on, and that one is not tried again in this operation.
+    async fn publish(
+        &mut self,
+        config: &ProfileConfig,
+        s: &Session,
+        conn: &mut Connection,
+    ) -> Result<(), CliError> {
+        #[cfg(feature = "tamper")]
+        tamper::before_publishing(s)?;
+        let pending = s.delivery.pending_ids().map_err(storage_error("outbox"))?;
+        // Meanwhile a route may have arrived for the ones that had none, and
+        // another operation may have sent what waited for the others.
+        let waiting: HashSet<_> = pending.iter().map(|(_, mailbox)| mailbox).collect();
+        self.blocked
+            .retain(|mailbox, why| why.relay_code().is_some() && waiting.contains(mailbox));
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let capabilities = write_capabilities(s)?;
+        for (id, mailbox) in pending {
+            if self.blocked.contains_key(&mailbox) {
+                continue;
+            }
+            let row = s.delivery.sealed(id).map_err(storage_error("outbox"))?;
+            let Some(row) = row else {
+                continue;
+            };
+            match capabilities.get(&mailbox).map(Vec::as_slice) {
+                // A device known to be revoked receives nothing more, whether
+                // or not the relay knows it too.
+                Some([]) => undeliverable(s, &row, "its device was revoked".into()).await?,
+                known => {
+                    let known = known.unwrap_or_default();
+                    self.send(config, s, conn, &row, known).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Send one envelope with the first of the known capabilities that the
+    /// relay takes. Any member may write a route for anybody in the
+    /// conversations they share, so one of them may be wrong.
+    async fn send(
+        &mut self,
+        config: &ProfileConfig,
+        s: &Session,
+        conn: &mut Connection,
+        row: &OutboxRow,
+        capabilities: &[Vec<u8>],
+    ) -> Result<(), CliError> {
+        let mut refusal = None;
+        for capability in capabilities {
+            let key = (row.mailbox_id.clone(), capability.clone());
+            if let Some(reason) = self.rejected.get(&key) {
+                refusal = Some(reason.clone());
+                continue;
+            }
+            s.delivery
+                .mark_attempt(row.id)
+                .map_err(storage_error("outbox"))?;
+            let reply = conn
+                .request(Payload::EnvelopePut {
+                    mailbox_id: row.mailbox_id.clone(),
+                    write_capability: capability.clone(),
+                    delivery_id: row.delivery_id.clone(),
+                    requested_expiry: requested_expiry(config),
+                    hpke_enc: row.hpke_enc.clone(),
+                    ciphertext: row.ciphertext.clone(),
+                })
+                .await;
+            let error = match reply {
+                Ok(Payload::EnvelopeAccepted { effective_expiry }) => {
+                    s.delivery
+                        .mark_accepted(row.id, Some(effective_expiry as i64))
+                        .map_err(storage_error("outbox"))?;
+                    let expires_at = effective_expiry;
+                    record_delivery(row, DeliveryStatus::Accepted { expires_at });
+                    self.accepted += 1;
+                    return Ok(());
+                }
+                Ok(other) => {
+                    return Err(CliError::Protocol(format!("unexpected reply: {other:?}")));
+                }
+                Err(error) => error,
+            };
+            match error.relay_code() {
+                // Nothing more can be sent on this connection.
+                None | Some(401) => return Err(error),
+                Some(403) => {
+                    refusal = Some(error.to_string());
+                    self.rejected.insert(key, error.to_string());
+                }
+                // The same envelope would get the same answer.
+                Some(409 | 410 | 413) => return undeliverable(s, row, error.to_string()).await,
+                Some(_) => {
+                    self.blocked.insert(row.mailbox_id.clone(), error);
+                    return Ok(());
+                }
+            }
+        }
+        match refusal {
+            // The mailbox of a revoked device takes none.
+            Some(reason) => undeliverable(s, row, reason).await,
+            None => {
+                let why = CliError::Domain("no write capability for its mailbox".into());
+                self.blocked.insert(row.mailbox_id.clone(), why);
+                Ok(())
+            }
+        }
+    }
+
+    /// Say which mailboxes took nothing, and whose they are.
+    fn report(&self, s: &Session) -> Result<(), CliError> {
+        if self.blocked.is_empty() {
+            return Ok(());
+        }
+        let conversations = s.client.conversations();
+        let conversations = conversations.map_err(storage_error("conversations"))?;
+        for (mailbox, why) in &self.blocked {
+            let mut devices = Vec::new();
+            for conversation in &conversations {
+                for peer in &conversation.peers {
+                    let own = peer.identity == s.identity_id;
+                    if peer.mailbox.as_ref() == Some(mailbox)
+                        && !peer.revoked
+                        && (!own || is_own_device(s, peer)?)
+                    {
+                        devices.push(BlockedDevice {
+                            group_id: conversation.group_id.clone(),
+                            identity_id: peer.identity.clone(),
+                            device_id: peer.device_id.clone(),
+                            own,
+                        });
+                    }
+                }
+            }
+            record_change(StateChange::MailboxBlocked {
+                mailbox_id: mailbox.clone(),
+                full: why.kind() == FailureKind::Quota,
+                reason: why.to_string(),
+                devices,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Every write capability that the conversations of this profile give for each
+/// mailbox: none for one that only revoked devices have.
+fn write_capabilities(s: &Session) -> Result<HashMap<Vec<u8>, Vec<Vec<u8>>>, CliError> {
+    let conversations = s.client.conversations();
+    let conversations = conversations.map_err(storage_error("conversations"))?;
+    let mut known: HashMap<_, Vec<_>> = HashMap::new();
+    for peer in conversations.into_iter().flat_map(|c| c.peers) {
+        if let (Some(mailbox), Some(capability)) = (peer.mailbox, peer.write_cap) {
+            let capabilities = known.entry(mailbox).or_default();
+            if !peer.revoked && !capabilities.contains(&capability) {
+                capabilities.push(capability);
+            }
+        }
+    }
+    Ok(known)
+}
+
+/// Whether the list this identity signed has the device that a route gives as
+/// one of its own. Only the device that holds the root knows each one by name.
+fn is_own_device(s: &Session, peer: &Peer) -> Result<bool, CliError> {
+    let list = s.client.latest_manifest_body();
+    let list = list.map_err(storage_error("manifest"))?;
+    let known = s.client.own_devices().map_err(storage_error("devices"))?;
+    let mut known = known.iter();
+    Ok(list.is_some_and(|list| {
+        let mut active = list.active_credential_hashes.iter();
+        active.any(|hash| **hash == peer.credential_hash)
+    }) && known
+        .find(|device| device.credential_hash == peer.credential_hash)
+        .is_none_or(|device| device.device_id == peer.device_id))
+}
+
+fn record_delivery(row: &OutboxRow, state: DeliveryStatus) {
+    record_change(StateChange::DeliveryChanged {
+        event_id: row.event_id.clone(),
+        mailbox_id: row.mailbox_id.clone(),
+        delivery_id: row.delivery_id.clone(),
+        state,
+    });
+}
+
+/// The relay will never accept this envelope: say so once and stop retrying
+/// it. The next ones for that mailbox go on.
+async fn undeliverable(s: &Session, row: &OutboxRow, reason: String) -> Result<(), CliError> {
+    s.delivery
+        .mark_undeliverable(row.id)
+        .map_err(storage_error("outbox"))?;
+    record_delivery(row, DeliveryStatus::Undeliverable { reason });
+    // Thousands may go this way without asking the relay, and what the screen
+    // reads meanwhile takes turns with this.
+    tokio::task::yield_now().await;
+    Ok(())
+}
+
+/// Send what waits, and say how much went out and what did not.
 async fn publish_pending(
     config: &ProfileConfig,
     s: &Session,
     conn: &mut Connection,
-) -> Result<usize, CliError> {
-    #[cfg(feature = "tamper")]
-    tamper::before_publishing(s)?;
-    let pending = s.delivery.pending().map_err(storage_error("outbox"))?;
-    let mut n = 0;
-    for row in pending {
-        let cap = write_cap_for(s, &row.mailbox_id)?;
-        s.delivery
-            .mark_attempt(row.id)
-            .map_err(storage_error("outbox"))?;
-        let reply = conn
-            .request(Payload::EnvelopePut {
-                mailbox_id: row.mailbox_id.clone(),
-                write_capability: cap,
-                delivery_id: row.delivery_id.clone(),
-                requested_expiry: requested_expiry(config),
-                hpke_enc: row.hpke_enc.clone(),
-                ciphertext: row.ciphertext.clone(),
-            })
-            .await;
-        match reply {
-            Ok(Payload::EnvelopeAccepted { effective_expiry }) => {
-                s.delivery
-                    .mark_accepted(row.id, Some(effective_expiry as i64))
-                    .map_err(storage_error("outbox"))?;
-                record_change(StateChange::DeliveryChanged {
-                    event_id: row.event_id.clone(),
-                    mailbox_id: row.mailbox_id.clone(),
-                    delivery_id: row.delivery_id.clone(),
-                    state: DeliveryStatus::Accepted {
-                        expires_at: effective_expiry,
-                    },
-                });
-                n += 1;
-            }
-            Ok(other) => {
-                return Err(CliError::Protocol(format!("unexpected reply: {other:?}")));
-            }
-            // A revoked device's capabilities are gone: the envelope will
-            // never be accepted. Say so once and stop retrying it.
-            Err(e) if matches!(e.relay_code(), Some(403 | 410)) => {
-                let reason = e.to_string();
-                s.delivery
-                    .mark_undeliverable(row.id)
-                    .map_err(storage_error("outbox"))?;
-                record_change(StateChange::DeliveryChanged {
-                    event_id: row.event_id.clone(),
-                    mailbox_id: row.mailbox_id.clone(),
-                    delivery_id: row.delivery_id.clone(),
-                    state: DeliveryStatus::Undeliverable { reason },
-                });
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(n)
+) -> Result<Outgoing, CliError> {
+    let mut outgoing = Outgoing::default();
+    outgoing.publish(config, s, conn).await?;
+    record_change(StateChange::EnvelopesPublished {
+        count: outgoing.accepted,
+        pending: false,
+    });
+    outgoing.report(s)?;
+    Ok(outgoing)
 }
 
 /// Device ids currently holding a leaf in the group, from the MLS roster.
@@ -4845,7 +5085,8 @@ async fn start_with(
         hello,
         None,
     ))
-    .await
+    .await?;
+    Ok(())
 }
 
 async fn start_with_operation(
@@ -4854,7 +5095,7 @@ async fn start_with_operation(
     peer_routes: &[&str],
     hello: Option<requests::Hello>,
     mut invitation: Option<arveil_core::client::InvitationOperation>,
-) -> Result<(), CliError> {
+) -> Result<Outgoing, CliError> {
     let b = Bootstrap::parse(bootstrap)?;
     let peers: Vec<Route> = peer_routes
         .iter()
@@ -4872,13 +5113,9 @@ async fn start_with_operation(
         .as_ref()
         .is_some_and(|op| !op.group_id.is_empty())
     {
-        let n = publish_pending(config, &s, &mut conn).await?;
-        record_change(StateChange::EnvelopesPublished {
-            count: n,
-            pending: false,
-        });
+        let outgoing = publish_pending(config, &s, &mut conn).await?;
         conn.close().await;
-        return Ok(());
+        return Ok(outgoing);
     }
     let mut kps = Vec::new();
     for p in &peers {
@@ -4977,13 +5214,9 @@ async fn start_with_operation(
         peers: conv.peers.len(),
         epoch: group.current_epoch(),
     });
-    let n = publish_pending(config, &s, &mut conn).await?;
-    record_change(StateChange::EnvelopesPublished {
-        count: n,
-        pending: false,
-    });
+    let outgoing = publish_pending(config, &s, &mut conn).await?;
     conn.close().await;
-    Ok(())
+    Ok(outgoing)
 }
 
 /// `arveil chat add --data-dir D <bootstrap> <peer-route>` (creator only)
@@ -5045,11 +5278,7 @@ async fn add(
         device_id: newcomer.device_id.clone(),
         epoch: group.current_epoch(),
     });
-    let n = publish_pending(config, &s, &mut conn).await?;
-    record_change(StateChange::EnvelopesPublished {
-        count: n,
-        pending: false,
-    });
+    publish_pending(config, &s, &mut conn).await?;
     conn.close().await;
     Ok(())
 }
@@ -5122,11 +5351,7 @@ async fn remove(
         leaf: index,
         epoch: group.current_epoch(),
     });
-    let n = publish_pending(config, &s, &mut conn).await?;
-    record_change(StateChange::EnvelopesPublished {
-        count: n,
-        pending: false,
-    });
+    publish_pending(config, &s, &mut conn).await?;
     conn.close().await;
     Ok(())
 }
@@ -5195,20 +5420,18 @@ async fn send(
 
     // Publishing is best effort: the message is already durable. A relay
     // that cannot be reached leaves it queued for the next send or sync.
-    let outcome: Result<usize, CliError> = async {
+    let outcome: Result<(), CliError> = async {
         let mut conn = connect(config, &s, &b).await?;
-        let n = publish_pending(config, &s, &mut conn).await?;
+        publish_pending(config, &s, &mut conn).await?;
         conn.close().await;
-        Ok(n)
+        Ok(())
     }
     .await;
     match outcome {
-        Ok(n) => record_change(StateChange::EnvelopesPublished {
-            count: n,
-            pending: false,
-        }),
+        Ok(()) => {}
         Err(e) if e.kind() == FailureKind::Transport => {
-            let pending = s.delivery.pending().map_err(storage_error("outbox"))?.len();
+            let pending = s.delivery.pending_ids().map_err(storage_error("outbox"))?;
+            let pending = pending.len();
             record_change(StateChange::RelayUnavailable {
                 pending,
                 reason: e.to_string(),
@@ -5578,6 +5801,7 @@ async fn read_mailbox<C: MlsConfig>(
     b: &Bootstrap,
     conn: &mut Connection,
     receiver: &mut MailReceiver<'_, C>,
+    outgoing: &mut Outgoing,
 ) -> Result<Mail, CliError> {
     let m = receiver.mailbox;
     // What earlier syncs kept and could not acknowledge.
@@ -5647,7 +5871,7 @@ async fn read_mailbox<C: MlsConfig>(
         cursor = last;
         // What was written meanwhile does not wait for the whole mailbox. A
         // failure is told when the sync publishes at its end.
-        let _ = publish_pending(config, s, conn).await;
+        let _ = outgoing.publish(config, s, conn).await;
     }
     mail.more = true;
     Ok(mail)
@@ -5864,6 +6088,32 @@ async fn acknowledge(
     Ok(())
 }
 
+/// Whether the sync can still read the mailbox after this failure. A lost
+/// connection, a store that fails and a relay that does not take this device
+/// for a member end it.
+fn sync_goes_on(error: &CliError) -> bool {
+    let kind = error.kind();
+    error.relay_code() != Some(401)
+        && matches!(
+            kind,
+            FailureKind::Protocol | FailureKind::Quota | FailureKind::Domain
+        )
+}
+
+/// Go on without a step of the sync that the relay refused, and say so.
+fn step(step: SyncStep, outcome: Result<(), CliError>) -> Result<(), CliError> {
+    match outcome {
+        Err(error) if sync_goes_on(&error) => {
+            record_change(StateChange::SyncStepFailed {
+                step,
+                reason: error.to_string(),
+            });
+            Ok(())
+        }
+        outcome => outcome,
+    }
+}
+
 /// `arveil chat sync --data-dir D <bootstrap>`
 async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     let b = Bootstrap::parse(bootstrap)?;
@@ -5878,19 +6128,33 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     // read the newest manifests and its mailbox.
     let _ = devices::prepare(config);
     let mut conn = connect(config, &s, &b).await?;
-    devices::publish(&s, &mut conn).await?;
-    let published = publish_pending(config, &s, &mut conn).await?;
-    if published > 0 {
+    step(SyncStep::Revocations, devices::publish(&s, &mut conn).await)?;
+    let mut outgoing = Outgoing::default();
+    let sent = outgoing.publish(config, &s, &mut conn).await;
+    if outgoing.accepted > 0 {
         record_change(StateChange::EnvelopesPublished {
-            count: published,
+            count: outgoing.accepted,
             pending: true,
         });
     }
+    // The end of the sync sends again, and says what is still refused.
+    if let Err(error) = sent
+        && !sync_goes_on(&error)
+    {
+        return Err(error);
+    }
     // Revocations first: a commit that removes a revoked leaf is only
     // acceptable once this device has verified the manifest that
-    // revoked it.
-    let checked = refresh_manifests(&s, &mut conn).await?;
-    replenish_key_packages(&s, &mut conn).await?;
+    // revoked it. Without the lists, such a change waits.
+    let mut checked = HashSet::new();
+    step(
+        SyncStep::DeviceLists,
+        refresh_manifests(&s, &mut conn, &mut checked).await,
+    )?;
+    step(
+        SyncStep::KeyPackages,
+        replenish_key_packages(&s, &mut conn).await,
+    )?;
     let mut receiver = MailReceiver {
         s: &s,
         engine: &engine,
@@ -5898,7 +6162,7 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
         checked,
         epochs: HashMap::new(),
     };
-    let mail = read_mailbox(config, &s, &b, &mut conn, &mut receiver).await?;
+    let mail = read_mailbox(config, &s, &b, &mut conn, &mut receiver, &mut outgoing).await?;
     // An in-person code is believed once its sender binds to a signed
     // credential; a network failure here waits for the next sync.
     let _ = requests::settle_in_person(&s, &engine, &mut conn).await;
@@ -5923,7 +6187,18 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
         more: mail.more,
     });
     devices::prepare(config)?;
-    publish_pending(config, &s, &mut conn).await?;
+    let sent = outgoing.publish(config, &s, &mut conn).await;
+    // A full mailbox is the affair of its device. Any other refusal is not.
+    let refused = outgoing
+        .blocked
+        .values()
+        .find(|why| why.relay_code().is_some() && why.kind() != FailureKind::Quota);
+    let sent = sent.and_then(|()| match refused {
+        Some(why) => Err(CliError::Protocol(why.to_string())),
+        None => Ok(()),
+    });
+    step(SyncStep::Messages, sent)?;
+    outgoing.report(&s)?;
     conn.close().await;
     downloaded
 }
@@ -5940,7 +6215,8 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
 async fn refresh_manifests(
     s: &Session,
     conn: &mut Connection,
-) -> Result<HashSet<Vec<u8>>, CliError> {
+    checked: &mut HashSet<Vec<u8>>,
+) -> Result<(), CliError> {
     let mut identities: Vec<Vec<u8>> = vec![s.identity_id.clone()];
     for c in s
         .client
@@ -5953,7 +6229,7 @@ async fn refresh_manifests(
             }
         }
     }
-    let mut checked = HashSet::new();
+    let mut refused = None;
     for id in identities {
         let signed = match conn
             .request(Payload::ManifestGet {
@@ -5969,6 +6245,7 @@ async fn refresh_manifests(
                     identity_id: id,
                     reason: error.to_string(),
                 });
+                refused = Some(error);
                 continue;
             }
             Err(error) => return Err(error),
@@ -6021,7 +6298,7 @@ async fn refresh_manifests(
             }
         }
     }
-    Ok(checked)
+    refused.map_or(Ok(()), Err)
 }
 
 /// CLI sync and GUI replenishment use the same persisted retry batch.
@@ -6283,17 +6560,9 @@ async fn send_file(
         group.current_epoch(),
     );
     fan.record_queued_deliveries(&event_id);
-    let n = async {
-        let mut conn = connect(config, &s, &b).await?;
-        let n = publish_pending(config, &s, &mut conn).await?;
-        conn.close().await;
-        Ok::<_, CliError>(n)
-    }
-    .await?;
-    record_change(StateChange::EnvelopesPublished {
-        count: n,
-        pending: false,
-    });
+    let mut conn = connect(config, &s, &b).await?;
+    publish_pending(config, &s, &mut conn).await?;
+    conn.close().await;
     Ok(())
 }
 

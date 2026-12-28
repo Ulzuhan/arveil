@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:arveil/src/devices_page.dart';
+import 'package:arveil/src/diagnostics.dart';
 import 'package:arveil/src/rust/api/profile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,7 @@ class DevicesProfile extends ChatProfile {
   bool revoked = false;
   bool published = false;
   bool fail = false;
+  List<String> refused = const [];
   int revocations = 0;
   String? target;
   Completer<void>? waiting;
@@ -59,8 +61,8 @@ class DevicesProfile extends ChatProfile {
   @override
   Future<SyncView> sync_({required String bootstrap}) async {
     syncs++;
-    published = true;
-    return synced();
+    published = !refused.contains('revocations');
+    return synced(failed: refused);
   }
 }
 
@@ -137,6 +139,25 @@ void main() {
       expect(find.text('Revocación aceptada por el servidor'), findsOneWidget);
     },
   );
+
+  testWidgets('what the server refuses of a sync is said here too', (
+    tester,
+  ) async {
+    FailureLog.clear();
+    addTearDown(FailureLog.clear);
+    final p = DevicesProfile()
+      ..revoked = true
+      ..refused = ['revocations'];
+    await show(tester, p);
+    await press(tester, find.byKey(const Key('sync-devices')));
+    final error = find.byKey(const Key('devices-error'));
+    expect(error, findsOneWidget);
+    expect(find.textContaining('no aceptó una parte'), findsOneWidget);
+    expect(FailureLog.codes, ['refused:revocations']);
+    p.refused = const [];
+    await press(tester, find.byKey(const Key('sync-devices')));
+    expect(error, findsNothing);
+  });
 
   testWidgets('closing the page while a confirmed revocation waits is safe', (
     tester,

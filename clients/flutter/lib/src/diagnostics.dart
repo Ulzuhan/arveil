@@ -18,11 +18,13 @@ const appBuildTime = String.fromEnvironment('ARVEIL_BUILD_TIME');
 
 final _operation = RegExp(r'^[a-z0-9-]{1,40}$');
 
+String _known(String operation) =>
+    _operation.hasMatch(operation) ? operation : 'unknown';
+
 /// What kind of failure happened and during which operation: never its
 /// message or reason, which may carry paths, addresses or remote text.
 String failureCode(Object failure) {
-  String op(String operation) =>
-      _operation.hasMatch(operation) ? operation : 'unknown';
+  const op = _known;
   return switch (failure) {
     CommandError_Busy(:final operation) => 'busy:${op(operation)}',
     CommandError_Panicked(:final operation) => 'panicked:${op(operation)}',
@@ -54,8 +56,13 @@ abstract final class FailureLog {
   static const limit = 20;
   static final _codes = <String>[];
 
-  static void record(Object failure) {
-    _codes.add(failureCode(failure));
+  static void record(Object failure) => _add(failureCode(failure));
+
+  /// A part of a sync that the server refused.
+  static void recordRefused(String step) => _add('refused:${_known(step)}');
+
+  static void _add(String code) {
+    _codes.add(code);
     if (_codes.length > limit) _codes.removeAt(0);
   }
 

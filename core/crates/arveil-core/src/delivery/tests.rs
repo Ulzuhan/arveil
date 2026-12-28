@@ -442,6 +442,8 @@ fn refreshing_a_conversation_never_reads_a_whole_table() {
         ("notification_counts", NOTIFICATION_COUNTS.to_string()),
         ("states_for_event", STATES_FOR_EVENT.to_string()),
         ("pending", PENDING.to_string()),
+        ("pending_ids", PENDING_IDS.to_string()),
+        ("sealed", SEALED.to_string()),
         ("events_count", EVENTS_COUNT.to_string()),
         ("events_page", EVENTS_PAGE.to_string()),
         ("mark_read", MARK_READ.to_string()),
@@ -464,9 +466,14 @@ fn refreshing_a_conversation_never_reads_a_whole_table() {
         assert!(!on_tables.is_empty(), "{name}: {steps:?}");
         for step in on_tables {
             assert!(
-                ["outbox_by_event", "outbox_sealed", "events_by_group"]
-                    .iter()
-                    .any(|index| step.contains(&format!("INDEX {index}"))),
+                [
+                    "INDEX outbox_by_event",
+                    "INDEX outbox_sealed",
+                    "INDEX events_by_group",
+                    "INTEGER PRIMARY KEY (rowid=?)",
+                ]
+                .iter()
+                .any(|index| step.contains(index)),
                 "{name} reads a whole table: {step}"
             );
         }

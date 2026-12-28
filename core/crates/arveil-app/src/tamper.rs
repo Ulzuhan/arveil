@@ -36,7 +36,7 @@ fn operation() -> Result<Option<Operation>, CliError> {
         _ => None,
     }
     .map(Some)
-    .ok_or_else(|| CliError::Domain(format!("ARVEIL_TAMPER={request} is not an operation")))
+    .ok_or_else(|| CliError::Internal(format!("ARVEIL_TAMPER={request} is not an operation")))
 }
 
 /// Runs each time this device is about to send what it has queued.

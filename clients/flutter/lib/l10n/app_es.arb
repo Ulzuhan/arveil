@@ -209,6 +209,15 @@
       }
     }
   },
+  "syncIncomplete": "Sincronización incompleta{last}",
+  "@syncIncomplete": {
+    "description": "{last} is empty or syncLastSuffix.",
+    "placeholders": {
+      "last": {
+        "type": "String"
+      }
+    }
+  },
   "syncOffline": "Sin conexión con tu servidor{last}",
   "@syncOffline": {
     "description": "{last} is empty or syncLastSuffix.",
@@ -241,6 +250,29 @@
   "chatErrorOlder": "No se pudieron leer los mensajes anteriores. Puedes reintentar.",
   "chatSyncPending": "Sincronización pendiente. Puedes leer y escribir sin conexión; usa Sincronizar para reintentar.",
   "chatSyncRefused": "El servidor no aceptó la sincronización. Tus mensajes siguen guardados en este dispositivo; comprueba los datos del servidor con quien lo administra.",
+  "chatSyncIncomplete": "El servidor no aceptó una parte de la sincronización; se volverá a intentar. Si se repite, avisa a quien lo administra.",
+  "chatDeviceFull": "Un dispositivo de {name} no está recogiendo mensajes. Los que van a ese dispositivo esperan aquí y se enviarán en orden.",
+  "@chatDeviceFull": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "chatDevicesFull": "Hay dispositivos de {names} que no están recogiendo mensajes. Los que van a esos dispositivos esperan aquí y se enviarán en orden.",
+  "@chatDevicesFull": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "ownDeviceFullTitle": "{count, plural, =1{Un dispositivo tuyo no recoge mensajes} other{{count} dispositivos tuyos no recogen mensajes}}",
+  "@ownDeviceFullTitle": {"placeholders": {"count": {"type": "int"}}},
+  "ownDeviceFull": "{count, plural, =1{Dispositivo {ids}. Abre Arveil en él para que los reciba o, si ya no lo usas, revócalo en Dispositivos.} other{Dispositivos {ids}. Abre Arveil en ellos para que los reciban o, si ya no los usas, revócalos en Dispositivos.}}",
+  "@ownDeviceFull": {"placeholders": {"count": {"type": "int"}, "ids": {"type": "String"}}},
+  "ownDeviceFullLinked": "{count, plural, =1{Dispositivo {ids}. Abre Arveil en él para que los reciba o, si ya no lo usas, revócalo desde el perfil administrador.} other{Dispositivos {ids}. Abre Arveil en ellos para que los reciban o, si ya no los usas, revócalos desde el perfil administrador.}}",
+  "@ownDeviceFullLinked": {"placeholders": {"count": {"type": "int"}, "ids": {"type": "String"}}},
   "chatMessagesWaiting": "Hay mensajes que todavía no se pueden leer porque falta información de esta conversación. Aparecerán solos cuando llegue.",
   "chatMessageTooLong": "Escribe un mensaje de hasta 32 KiB.",
   "chatSavedRetrySync": "Mensaje guardado. Reintenta la sincronización; no vuelvas a enviarlo.",
@@ -855,6 +887,7 @@
   "kitReminderStaleTitle": "Actualiza tu kit de identidad",
   "recoveryWarningTitle": "Comprueba las revocaciones",
   "offlineTitle": "Sin conexión",
+  "syncIncompleteTitle": "Sincronización incompleta",
   "syncRefusedTitle": "Sincronización rechazada",
   "syncLocalFailureTitle": "No se pudo guardar",
   "conversationDetails": "Detalles de la conversación",
@@ -887,6 +920,8 @@
     }
   },
   "mailboxRejected": "El buzón rechazó el mensaje",
+  "mailboxRevoked": "Su dispositivo fue revocado y no lo recibirá",
+  "mailboxOwnWaiting": "Pendiente de envío a otro dispositivo tuyo",
   "copyText": "Copiar texto",
   "textCopied": "Texto copiado",
   "devicesCount": "{count, plural, =1{1 dispositivo} other{{count} dispositivos}}",

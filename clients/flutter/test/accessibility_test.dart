@@ -6,16 +6,18 @@ import 'package:arveil/src/conversations_page.dart';
 import 'package:arveil/src/profile_session.dart';
 import 'package:arveil/src/rust/api/profile.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'chat_list_test.dart' show chatWith, peer, text;
 import 'contacts_test.dart' show person;
-import 'conversation_view_test.dart' show HistoryProfile, message;
+import 'conversation_view_test.dart'
+    show AbandonedProfile, HistoryProfile, message;
 import 'navigation_test.dart' show phone;
 import 'onboarding_test.dart' show AdminProfile;
 import 'settings_test.dart' show SettingsProfile;
 import 'widget_test.dart'
-    show FakeProfile, destination, invitation, relay, synced;
+    show FakeProfile, destination, full, invitation, relay, synced;
 
 final at = DateTime.now().copyWith(hour: 18, minute: 40);
 
@@ -65,7 +67,8 @@ Future<void> openRich(WidgetTester tester, {FakeProfile? profile}) async {
   await settle(tester, find.text('Abrir perfil'));
 }
 
-/// Something waits for a conversation, and then the connection is lost.
+/// Something waits for a conversation, in both directions, and then the
+/// connection is lost.
 class CutProfile extends RichProfile {
   bool _read = false;
 
@@ -75,7 +78,7 @@ class CutProfile extends RichProfile {
       throw const CommandError.transport(operation: 'sync', reason: '');
     }
     _read = true;
-    return synced(waiting: 1, waitingIn: ['g']);
+    return synced(waiting: 1, waitingIn: ['g'], blocked: [full('g', 'lucia')]);
   }
 }
 
@@ -287,8 +290,13 @@ void main() {
   ) async {
     await openRich(tester, profile: CutProfile());
     await settle(tester, find.byKey(const Key('conversation-g')));
-    final waiting = find.byKey(const Key('messages-waiting'));
-    expect(waiting, findsOneWidget);
+    final notices = [
+      find.byKey(const Key('messages-waiting')),
+      find.byKey(const Key('device-full')),
+    ];
+    for (final notice in notices) {
+      expect(notice, findsOneWidget);
+    }
     final page = find.byType(ConversationsPage);
     await tester.widget<ConversationsPage>(page).controller.sync();
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
@@ -298,7 +306,84 @@ void main() {
     expect(tester.takeException(), isNull);
     // It scrolls with the messages, where they will appear.
     final history = find.byKey(const ValueKey('history-g'));
-    expect(find.descendant(of: history, matching: waiting), findsOneWidget);
+    for (final notice in notices) {
+      expect(find.descendant(of: history, matching: notice), findsOneWidget);
+    }
+  });
+
+  testWidgets('every chat is within reach under the notices', (tester) async {
+    final rows = [
+      for (final id in ['a', 'b', 'g']) chatWith(id, [peer('lucia', 'Lucía')]),
+    ];
+    for (final (size, scale, keyboard) in [
+      (phone, 2.0, 0.0),
+      (const Size(360, 640), 1.3, 0.0),
+      (const Size(360, 640), 1.0, 260.0),
+    ]) {
+      final profile = AbandonedProfile(rows, [message('a', at)]);
+      profile.syncResult = synced(
+        blocked: profile.syncResult.blocked,
+        failed: ['key-packages'],
+      );
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await openRich(tester, profile: profile);
+      tester.view.physicalSize = size;
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('own-device-full')), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: '$size $scale');
+      final chat = find.byKey(const Key('conversation-g'));
+      final list = find.byType(CustomScrollView);
+      await tester.scrollUntilVisible(
+        chat,
+        100,
+        scrollable: find.descendant(
+          of: list,
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await settle(tester, chat);
+      expect(find.text('text a'), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: '$size $scale');
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('a search and a screen reader find the chats, not the notices', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final rows = [
+      for (var n = 0; n < 30; n++) chatWith('$n', [peer('p$n', 'Persona $n')]),
+    ];
+    await openRich(tester, profile: AbandonedProfile(rows, const []));
+    final notice = find.byKey(const Key('own-device-full'));
+    expect(notice, findsOneWidget);
+    final list = find.descendant(
+      of: find.byType(CustomScrollView),
+      matching: find.byType(Scrollable),
+    );
+    SemanticsNode? positioned;
+    void visit(SemanticsNode node) {
+      if (node.getSemanticsData().scrollChildCount != null) positioned = node;
+      node.visitChildren((child) {
+        visit(child);
+        return true;
+      });
+    }
+
+    visit(tester.getSemantics(list));
+    expect(positioned?.getSemanticsData().scrollChildCount, 30);
+    await tester.enterText(find.byKey(const Key('chat-search')), 'Persona 29');
+    await tester.pumpAndSettle();
+    expect(notice, findsNothing);
+    expect(find.byKey(const Key('conversation-29')), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('chat-search')), '');
+    await tester.pumpAndSettle();
+    expect(notice, findsOneWidget);
+    semantics.dispose();
   });
 
   testWidgets('main phone screens meet the tap target and label guidelines', (

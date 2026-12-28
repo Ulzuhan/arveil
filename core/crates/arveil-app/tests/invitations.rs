@@ -1,7 +1,8 @@
 //! Full Rust ↔ Go interoperability on a disposable local relay. Run with
 //! ARVEIL_TEST_RELAY=<built binary> cargo test -p arveil-app --test invitations -- --ignored
 use arveil_app::{
-    Application, InvitationAction as A, InvitationOutput as O, InvitationView, ProfileConfig,
+    Application, ApplicationError, InvitationAction as A, InvitationOutput as O, InvitationView,
+    ProfileConfig,
 };
 use std::{
     fs,
@@ -370,6 +371,49 @@ fn a_pruned_invitation_receipt_does_not_block_other_invitation_completion() {
         1
     );
     owner.close();
+}
+
+#[test]
+#[ignore = "requires the disposable Go relay binary"]
+fn an_invitation_waits_while_the_mailbox_of_who_sent_it_is_full() {
+    let mut f = Fixture::new();
+    let owner = f.owner();
+    let issued = item(&owner, A::Create);
+    owner.close();
+    drop(owner);
+    let change = |f: &mut Fixture, sql: &str| {
+        f.stop();
+        let db = rusqlite::Connection::open(f.path.join("realm/realm.db")).unwrap();
+        assert_eq!(db.execute(sql, []).unwrap(), 4000);
+        drop(db);
+        f.start();
+    };
+    change(
+        &mut f,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+         INSERT INTO queued_envelopes
+           (row_id, mailbox_id, seq, delivery_id, body_hash, hpke_enc, ciphertext, expires_at)
+         SELECT i, mailbox_id, i, randomblob(16), x'00', x'00', x'00', 4102444800
+         FROM n, mailboxes",
+    );
+    let guest = f.profile("guest");
+    let accept = || {
+        guest.invitations(A::Accept {
+            text: issued.link.clone(),
+            name: None,
+        })
+    };
+    match accept() {
+        Err(ApplicationError::Quota { .. }) => {}
+        Err(error) => panic!("{error:?}"),
+        Ok(_) => panic!("it was accepted"),
+    }
+    change(&mut f, "DELETE FROM queued_envelopes");
+    let Ok(O::Item(accepted)) = accept() else {
+        panic!("it was not accepted");
+    };
+    assert_eq!(accepted.state, "complete");
+    assert_eq!(guest.conversations().unwrap().len(), 1);
 }
 
 #[test]

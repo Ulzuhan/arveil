@@ -527,6 +527,36 @@ class AttachmentView {
           total == other.total;
 }
 
+class BlockedDeviceView {
+  final String groupId;
+  final String identityId;
+  final String deviceId;
+
+  /// Another device of this identity.
+  final bool own;
+
+  const BlockedDeviceView({
+    required this.groupId,
+    required this.identityId,
+    required this.deviceId,
+    required this.own,
+  });
+
+  @override
+  int get hashCode =>
+      groupId.hashCode ^ identityId.hashCode ^ deviceId.hashCode ^ own.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BlockedDeviceView &&
+          runtimeType == other.runtimeType &&
+          groupId == other.groupId &&
+          identityId == other.identityId &&
+          deviceId == other.deviceId &&
+          own == other.own;
+}
+
 /// A card of this device: a code to show, or a link to share.
 class CardOfferView {
   final Uint8List secret;
@@ -1733,12 +1763,21 @@ class SyncView {
   /// The conversations of this profile that some of those belong to.
   final List<String> waitingIn;
 
+  /// The devices whose mailbox is full, once for each conversation where
+  /// they are. What this one sends them waits here, in order.
+  final List<BlockedDeviceView> blocked;
+
+  /// The parts of the sync that the relay refused, by name.
+  final List<String> failed;
+
   const SyncView({
     required this.processedEnvelopes,
     required this.more,
     required this.rejected,
     required this.waiting,
     required this.waitingIn,
+    required this.blocked,
+    required this.failed,
   });
 
   @override
@@ -1747,7 +1786,9 @@ class SyncView {
       more.hashCode ^
       rejected.hashCode ^
       waiting.hashCode ^
-      waitingIn.hashCode;
+      waitingIn.hashCode ^
+      blocked.hashCode ^
+      failed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1758,5 +1799,7 @@ class SyncView {
           more == other.more &&
           rejected == other.rejected &&
           waiting == other.waiting &&
-          waitingIn == other.waitingIn;
+          waitingIn == other.waitingIn &&
+          blocked == other.blocked &&
+          failed == other.failed;
 }

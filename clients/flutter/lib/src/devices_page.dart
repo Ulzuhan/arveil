@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import 'design/design.dart';
-import 'diagnostics.dart' show MailLog;
+import 'diagnostics.dart' show FailureLog, MailLog;
 import 'profile_session.dart' show failureText;
 import 'rust/api/profile.dart';
 
@@ -36,7 +36,8 @@ class _DevicesPageState extends State<DevicesPage> {
   }
 
   // Always reload the durable snapshot, including after a lost network reply.
-  Future<void> _run([Future<void> Function()? action]) async {
+  // An action that was done only in part returns what to say about it.
+  Future<void> _run([Future<String?> Function()? action]) async {
     if (_busy) return;
     // Runs from initState too, before the widget may read inherited state.
     final l10n = currentStrings;
@@ -46,7 +47,7 @@ class _DevicesPageState extends State<DevicesPage> {
     });
     String? error;
     try {
-      await action?.call();
+      error = await action?.call();
     } catch (failure) {
       error = failureText(failure, l10n.devicesOperationFailed);
     }
@@ -103,12 +104,20 @@ class _DevicesPageState extends State<DevicesPage> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    await _run(
-      () => widget.profile.revokeDevice(
+    await _run(() async {
+      await widget.profile.revokeDevice(
         bootstrap: widget.bootstrap,
         deviceId: device.deviceId,
-      ),
-    );
+      );
+      return null;
+    });
+  }
+
+  Future<String?> _sync() async {
+    final result = await widget.profile.sync_(bootstrap: widget.bootstrap);
+    MailLog.record(result);
+    result.failed.forEach(FailureLog.recordRefused);
+    return result.failed.isEmpty ? null : currentStrings.chatSyncIncomplete;
   }
 
   @override
@@ -136,15 +145,7 @@ class _DevicesPageState extends State<DevicesPage> {
                   alignment: Alignment.centerLeft,
                   child: OutlinedButton.icon(
                     key: const Key('sync-devices'),
-                    onPressed: _busy
-                        ? null
-                        : () => _run(() async {
-                            MailLog.record(
-                              await widget.profile.sync_(
-                                bootstrap: widget.bootstrap,
-                              ),
-                            );
-                          }),
+                    onPressed: _busy ? null : () => _run(_sync),
                     icon: const Icon(Icons.sync),
                     label: Text(context.l10n.devicesSync),
                   ),

@@ -136,6 +136,8 @@ Estados de entrega, a partir de las cadenas `delivery` que ya devuelve Rust:
 | Algún `undeliverable…` | Alerta `danger` | «Algún buzón rechazó el mensaje» |
 | Algún `expired/unknown` | Alerta `attention` | «Entrega caducada o desconocida» |
 
+Las copias para otro dispositivo de la misma persona (`… (own device)`) o para uno revocado (`… (device revoked)`) solo cuentan si no hay ninguna más.
+
 El detalle por buzón se abre con una pulsación larga o con el clic secundario.
 
 Cada estado de `AttachmentStateView` tiene presentación propia. `Pending` ofrece «Descargar» y nunca descarga automáticamente. `Transferring` muestra progreso y cancelación. `Ready` y `Sent` permiten abrir o guardar una copia. `Cancelled` permite volver a pedir la descarga. `Expired`, `Unavailable`, `Invalid` y `Legacy` explican el motivo sin ofrecer reintentos que no pueden funcionar. Un 403 no se presenta como caducidad.

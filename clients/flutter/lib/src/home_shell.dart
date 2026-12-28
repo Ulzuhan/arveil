@@ -96,7 +96,7 @@ class _HomeShellState extends State<HomeShell> {
     profile: _chat.profile,
     sync: () async {
       await _chat.sync();
-      return _chat.syncState == SyncState.synced;
+      return _chat.mailboxRead;
     },
   );
 
@@ -238,6 +238,12 @@ class _HomeShellState extends State<HomeShell> {
   void _saveKit() =>
       Navigator.of(context).push(kitRoute(widget.session, widget.kitFiles));
 
+  Future<void> _openDevices() async {
+    await Navigator.of(context).push(devicesRoute(widget.session));
+    // What was revoked there takes its notice away.
+    if (mounted) await _chat.sync();
+  }
+
   /// Why the administration device should save a kit now, or nothing:
   /// a title and what it means.
   (String, String)? _kitReminder(AppLocalizations l10n) {
@@ -303,6 +309,10 @@ class _HomeShellState extends State<HomeShell> {
           twoPane: size.twoPane,
           active: _destination == HomeDestination.chats,
           notices: _notices(context),
+          // Only the administration profile can revoke one.
+          onDevices: (widget.session.setup?.administrator ?? false)
+              ? _openDevices
+              : null,
         ),
         HomeDestination.contacts => ContactsPage(
           profile: widget.session.profile!,
@@ -311,6 +321,7 @@ class _HomeShellState extends State<HomeShell> {
           session: widget.session,
           kitFiles: widget.kitFiles,
           onClose: widget.onClose,
+          onDevices: _openDevices,
           notifications: _notifications,
           androidNotifications: _androidNotifications,
         ),

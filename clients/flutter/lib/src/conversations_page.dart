@@ -33,6 +33,7 @@ class ConversationsPage extends StatefulWidget {
     this.twoPane,
     this.active = true,
     this.notices = const [],
+    this.onDevices,
   });
   final ConversationController controller;
   final AttachmentFiles attachmentFiles;
@@ -47,6 +48,9 @@ class ConversationsPage extends StatefulWidget {
 
   /// Shown above the chat list, such as the kit reminder.
   final List<Widget> notices;
+
+  /// Opens the devices of this person, where this one can revoke another.
+  final VoidCallback? onDevices;
 
   @override
   State<ConversationsPage> createState() => ConversationsPageState();
@@ -641,6 +645,10 @@ class ConversationsPageState extends State<ConversationsPage>
   /// How the banner names the last sync that did not work.
   ({String title, IconData icon}) get _syncProblem =>
       switch (chat.networkProblem) {
+        SyncState.incomplete => (
+          title: context.l10n.syncIncompleteTitle,
+          icon: Icons.sync_problem,
+        ),
         SyncState.refused => (
           title: context.l10n.syncRefusedTitle,
           icon: Icons.sync_problem,
@@ -652,23 +660,50 @@ class ConversationsPageState extends State<ConversationsPage>
         _ => (title: context.l10n.offlineTitle, icon: Icons.cloud_off_outlined),
       };
 
-  Widget _list() => ChatList(
-    chat: chat,
-    search: _search,
-    searchFocus: _searchFocus,
-    onOpen: _select,
-    onNew: chat.creating ? null : _create,
-    notices: [
-      if (chat.requests.isNotEmpty) RequestsSection(chat: chat),
-      ...widget.notices,
-      if (chat.networkError case final message?)
-        StatusBanner(
-          title: _syncProblem.title,
-          body: message,
-          icon: _syncProblem.icon,
-        ),
-    ],
-  );
+  Widget _list() {
+    final ownFull = {
+      for (final device in chat.blocked)
+        if (device.own) device.deviceId,
+    };
+    return ChatList(
+      chat: chat,
+      search: _search,
+      searchFocus: _searchFocus,
+      onOpen: _select,
+      onNew: chat.creating ? null : _create,
+      notices: [
+        if (chat.requests.isNotEmpty) RequestsSection(chat: chat),
+        ...widget.notices,
+        if (ownFull.isNotEmpty)
+          StatusBanner(
+            key: const Key('own-device-full'),
+            title: context.l10n.ownDeviceFullTitle(ownFull.length),
+            body:
+                (widget.onDevices == null
+                ? context.l10n.ownDeviceFullLinked
+                : context.l10n.ownDeviceFull)(
+                  ownFull.length,
+                  ownFull.map(shortId).join(', '),
+                ),
+            icon: Icons.devices_other_outlined,
+            actions: [
+              if (widget.onDevices case final open?)
+                TextButton(
+                  key: const Key('open-own-devices'),
+                  onPressed: open,
+                  child: Text(context.l10n.devicesTitle),
+                ),
+            ],
+          ),
+        if (chat.networkError case final message?)
+          StatusBanner(
+            title: _syncProblem.title,
+            body: message,
+            icon: _syncProblem.icon,
+          ),
+      ],
+    );
+  }
 
   /// Whether more than one other person writes here, so received messages
   /// need their author named.
@@ -712,18 +747,36 @@ class ConversationsPageState extends State<ConversationsPage>
     final named = _group;
     final row = _selectedRow;
     final unnamed = row == null ? const <PeerView>[] : unnamedPeople(row);
+    final full = [
+      for (final device in chat.blocked)
+        if (!device.own && device.groupId == group) device.identityId,
+    ];
+    final fullOf = [
+      if (row != null)
+        for (final person in otherPeople(row).values)
+          if (full.contains(person.identityId)) person.label,
+    ];
+    // One node, or the one that announces itself would have no text.
+    Widget announced(Widget chip) =>
+        MergeSemantics(child: Semantics(liveRegion: true, child: chip));
     // Where the messages will appear, so that it takes no room from them.
     final waiting = [
       if (chat.waitingIn.contains(group))
-        // One node, or the one that announces itself would have no text.
-        MergeSemantics(
-          child: Semantics(
-            liveRegion: true,
-            child: NoticeChip(
-              key: const Key('messages-waiting'),
-              icon: Icons.hourglass_empty,
-              text: context.l10n.chatMessagesWaiting,
-            ),
+        announced(
+          NoticeChip(
+            key: const Key('messages-waiting'),
+            icon: Icons.hourglass_empty,
+            text: context.l10n.chatMessagesWaiting,
+          ),
+        ),
+      if (fullOf.isNotEmpty)
+        announced(
+          NoticeChip(
+            key: const Key('device-full'),
+            icon: Icons.schedule_send_outlined,
+            text: fullOf.length == 1
+                ? context.l10n.chatDeviceFull(fullOf.single)
+                : context.l10n.chatDevicesFull(fullOf.join(', ')),
           ),
         ),
     ];

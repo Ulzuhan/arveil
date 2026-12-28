@@ -1,7 +1,6 @@
 """What is sent arrives, whatever happens to the rest of the mailbox."""
 import unittest
 
-from pending import pending
 from rig import RELAY, RigScenario
 
 
@@ -56,7 +55,6 @@ class DeliveryTest(RigScenario):
         self.expect(out.messages == texts, f"{len(out.messages)} of {len(texts)} arrived")
         self.assertEqual((out.synced, bob.waiting), ((120, 120, 120), 0))
 
-    @pending("the first refusal of the relay ends the whole pass")
     def test_a_full_mailbox_does_not_stop_the_messages_of_the_others(self):
         alice, bob, carol = self.rig.enroll("alice", "bob", "carol")
         alice.start(bob, carol)
@@ -68,11 +66,37 @@ class DeliveryTest(RigScenario):
         # Who is written to first changes at random. By the second message,
         # what bob could not get is ahead of everything else.
         for text in ("one", "two"):
-            alice.send(text, ok=None)
-        alice.sync(ok=None)
+            alice.send(text)
+        alice.sync()
         self.assertEqual(bob.waiting, full, "bob's mailbox was not full")
         self.expect(carol.sync().messages == ["one", "two"] and "from carol" in alice.history,
                     "carol and alice stopped hearing from each other")
+
+        # Bob reads his mail at last, and gets everything in its order.
+        while bob.waiting:
+            bob.sync()
+        alice.sync()
+        carol.send("three")
+        messages = bob.sync().messages
+        self.expect(messages == ["one", "two", "three"], f"bob got {messages}")
+
+    def test_a_relay_that_cannot_store_still_gives_what_it_has(self):
+        alice, bob = self.rig.enroll("alice", "bob")
+        alice.start(bob)
+        bob.sync()
+        bob.send("from bob")
+        with self.rig.relay.edit() as db:
+            db.execute("CREATE TRIGGER no_room BEFORE INSERT ON queued_envelopes"
+                       " BEGIN SELECT RAISE(ABORT, 'no room'); END")
+        alice.send("from alice")
+        output = alice.sync(ok=None)
+        self.expect(output.messages == ["from bob"], output.shown)
+        self.expect(not output.ok and output.values("incomplete"), "alice was not told")
+
+        with self.rig.relay.edit() as db:
+            db.execute("DROP TRIGGER no_room")
+        alice.sync()
+        self.expect(bob.sync().messages == ["from alice"], "the message did not go out again")
 
     def test_an_expired_invitation_does_not_stop_the_other_conversations(self):
         alice, bob, dave = self.rig.enroll("alice", "bob", "dave")

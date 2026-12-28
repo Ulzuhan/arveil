@@ -178,6 +178,24 @@ La semántica de transporte es **al menos una vez**. El resultado visible debe s
 - El realm envía un frame `mailbox_wakeup` por el canal para anunciar disponibilidad; fetch permite recuperar avisos perdidos. Cada sincronización empieza por el principio de la cola, donde solo está lo que no se confirmó, así que también lee lo que devuelve un relay restaurado desde una copia. El cursor es la posición dentro de una sincronización, no una prueba de orden del grupo.
 - No se reenvía contenido eliminado por el usuario sin una política explícita. TTL y falta de ACK dejan un estado expirado/desconocido, no «entregado».
 
+### Qué hace el remitente con cada respuesta
+
+Cada mailbox va por su cuenta: lo que ocurre con uno no deja a los demás sin sus sobres ni impide a este dispositivo leer su propio correo.
+
+| Respuesta del relay | Resultado |
+|---|---|
+| Aceptado | El remitente registra la caducidad efectiva y sigue con el sobre siguiente |
+| 403, capability de escritura rechazada | Prueba las demás capabilities que sus conversaciones dan para ese mailbox. Si se rechazan todas, el sobre queda `undeliverable` |
+| 409, otro cuerpo con ese ID de entrega; 410, ya no existe; 413, demasiado grande | El sobre queda `undeliverable`, porque el mismo recibiría la misma respuesta. El siguiente continúa |
+| 429, mailbox lleno; cualquier otro error, como 500 | El sobre espera, y también los siguientes para ese mailbox: ninguno puede llegar antes que el cambio de grupo que necesita. La sincronización siguiente lo vuelve a intentar, en el mismo orden |
+| Ninguna: no se conoce una ruta para ese mailbox | Esperan del mismo modo, hasta que llegue una ruta |
+| Ninguna: el remitente sabe que el dispositivo de ese mailbox fue revocado | No se pregunta al relay, lo sepa él también o no. El sobre queda `undeliverable` |
+| 401, no es miembro; conexión perdida | No se pide nada más por esa conexión y todo sigue en la cola |
+
+La aplicación dice de quién es el mailbox lleno, una vez por operación: su dispositivo ha dejado de leer su correo. Si es otro dispositivo de la misma persona, dice también dónde revocarlo.
+
+El relay también puede rechazar las otras partes de una sincronización: publicar una revocación, dar las listas de dispositivos o conservar key packages. La sincronización dice cuál, sigue hasta leer el mailbox, y la siguiente lo vuelve a intentar. Sin las listas de dispositivos, un cambio de grupo que este dispositivo no se explica las espera.
+
 ### Qué hace un cliente con cada sobre
 
 Un sobre se aplica, se rechaza o queda en espera, y ninguna de las tres cosas impide leer el siguiente. Un sobre rechazado se registra y se confirma, así que el relay lo borra. Uno en espera sigue en el relay, y cada sincronización lo intenta de nuevo.

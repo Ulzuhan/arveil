@@ -25,7 +25,8 @@ class ChatList extends StatelessWidget {
   /// Starts a new conversation; null while one is being created.
   final VoidCallback? onNew;
 
-  /// Banners above the rows, such as the kit reminder.
+  /// Banners above the rows, such as the kit reminder. They scroll with
+  /// them: on a small screen they would leave no chat in sight.
   final List<Widget> notices;
 
   @override
@@ -58,6 +59,7 @@ class ChatList extends StatelessWidget {
                 ),
                 reached: switch (chat.syncState) {
                   SyncState.synced => true,
+                  SyncState.incomplete ||
                   SyncState.offline ||
                   SyncState.refused ||
                   SyncState.localFailure => false,
@@ -65,39 +67,42 @@ class ChatList extends StatelessWidget {
                 },
               ),
             ),
-            for (final notice in notices)
-              Padding(
-                padding: EdgeInsets.fromLTRB(margin, 4, margin, 4),
-                child: notice,
-              ),
             Expanded(
-              child: chat.conversations.isEmpty
-                  ? SingleChildScrollView(
-                      child: EmptyState(
-                        icon: Icons.forum_outlined,
-                        title: l10n.conversationsEmpty,
-                        body: l10n.conversationsEmptyHelp,
-                        action: FilledButton.icon(
-                          onPressed: onNew,
-                          icon: const Icon(Icons.edit_outlined),
-                          label: Text(l10n.newConversation),
+              child: CustomScrollView(
+                // The position a screen reader says is that of the chats.
+                semanticChildCount: rows.length,
+                slivers: [
+                  SliverList.list(
+                    addSemanticIndexes: false,
+                    children: [
+                      // What is searched for comes first.
+                      if (search.text.trim().isEmpty)
+                        for (final notice in notices)
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(margin, 4, margin, 4),
+                            child: notice,
+                          ),
+                      if (chat.conversations.isEmpty)
+                        EmptyState(
+                          icon: Icons.forum_outlined,
+                          title: l10n.conversationsEmpty,
+                          body: l10n.conversationsEmptyHelp,
+                          action: FilledButton.icon(
+                            onPressed: onNew,
+                            icon: const Icon(Icons.edit_outlined),
+                            label: Text(l10n.newConversation),
+                          ),
+                        )
+                      else if (rows.isEmpty)
+                        EmptyState(
+                          icon: Icons.search_off,
+                          title: l10n.chatSearchNone(search.text.trim()),
                         ),
-                      ),
-                    )
-                  : rows.isEmpty
-                  ? SingleChildScrollView(
-                      child: EmptyState(
-                        icon: Icons.search_off,
-                        title: l10n.chatSearchNone(search.text.trim()),
-                      ),
-                    )
-                  : ListView.builder(
-                      padding: EdgeInsets.fromLTRB(
-                        margin - 8,
-                        4,
-                        margin - 8,
-                        16,
-                      ),
+                    ],
+                  ),
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(margin - 8, 4, margin - 8, 16),
+                    sliver: SliverList.builder(
                       itemCount: rows.length,
                       itemBuilder: (context, index) {
                         final row = rows[index];
@@ -126,6 +131,9 @@ class ChatList extends StatelessWidget {
                         );
                       },
                     ),
+                  ),
+                ],
+              ),
             ),
           ],
         );

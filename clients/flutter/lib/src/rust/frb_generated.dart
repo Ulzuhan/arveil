@@ -3418,6 +3418,20 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   }
 
   @protected
+  BlockedDeviceView dco_decode_blocked_device_view(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return BlockedDeviceView(
+      groupId: dco_decode_String(arr[0]),
+      identityId: dco_decode_String(arr[1]),
+      deviceId: dco_decode_String(arr[2]),
+      own: dco_decode_bool(arr[3]),
+    );
+  }
+
+  @protected
   bool dco_decode_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as bool;
@@ -3853,6 +3867,12 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   List<ArchiveEntryView> dco_decode_list_archive_entry_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_archive_entry_view).toList();
+  }
+
+  @protected
+  List<BlockedDeviceView> dco_decode_list_blocked_device_view(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_blocked_device_view).toList();
   }
 
   @protected
@@ -4310,14 +4330,16 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   SyncView dco_decode_sync_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return SyncView(
       processedEnvelopes: dco_decode_u_32(arr[0]),
       more: dco_decode_bool(arr[1]),
       rejected: dco_decode_u_32(arr[2]),
       waiting: dco_decode_u_32(arr[3]),
       waitingIn: dco_decode_list_String(arr[4]),
+      blocked: dco_decode_list_blocked_device_view(arr[5]),
+      failed: dco_decode_list_String(arr[6]),
     );
   }
 
@@ -4512,6 +4534,23 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
       state: var_state,
       transferred: var_transferred,
       total: var_total,
+    );
+  }
+
+  @protected
+  BlockedDeviceView sse_decode_blocked_device_view(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_groupId = sse_decode_String(deserializer);
+    var var_identityId = sse_decode_String(deserializer);
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_own = sse_decode_bool(deserializer);
+    return BlockedDeviceView(
+      groupId: var_groupId,
+      identityId: var_identityId,
+      deviceId: var_deviceId,
+      own: var_own,
     );
   }
 
@@ -5043,6 +5082,20 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
     var ans_ = <ArchiveEntryView>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_archive_entry_view(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<BlockedDeviceView> sse_decode_list_blocked_device_view(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BlockedDeviceView>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_blocked_device_view(deserializer));
     }
     return ans_;
   }
@@ -5728,12 +5781,16 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
     var var_rejected = sse_decode_u_32(deserializer);
     var var_waiting = sse_decode_u_32(deserializer);
     var var_waitingIn = sse_decode_list_String(deserializer);
+    var var_blocked = sse_decode_list_blocked_device_view(deserializer);
+    var var_failed = sse_decode_list_String(deserializer);
     return SyncView(
       processedEnvelopes: var_processedEnvelopes,
       more: var_more,
       rejected: var_rejected,
       waiting: var_waiting,
       waitingIn: var_waitingIn,
+      blocked: var_blocked,
+      failed: var_failed,
     );
   }
 
@@ -5928,6 +5985,18 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
     sse_encode_attachment_state_view(self.state, serializer);
     sse_encode_u_64(self.transferred, serializer);
     sse_encode_u_64(self.total, serializer);
+  }
+
+  @protected
+  void sse_encode_blocked_device_view(
+    BlockedDeviceView self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.groupId, serializer);
+    sse_encode_String(self.identityId, serializer);
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_bool(self.own, serializer);
   }
 
   @protected
@@ -6384,6 +6453,18 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_archive_entry_view(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_blocked_device_view(
+    List<BlockedDeviceView> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_blocked_device_view(item, serializer);
     }
   }
 
@@ -6998,6 +7079,8 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
     sse_encode_u_32(self.rejected, serializer);
     sse_encode_u_32(self.waiting, serializer);
     sse_encode_list_String(self.waitingIn, serializer);
+    sse_encode_list_blocked_device_view(self.blocked, serializer);
+    sse_encode_list_String(self.failed, serializer);
   }
 
   @protected

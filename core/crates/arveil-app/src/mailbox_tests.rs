@@ -562,12 +562,19 @@ fn a_change_that_nobody_may_make_is_refused_when_no_list_is_missing() {
     let epoch = mine.load_group(&f.group).unwrap().current_epoch();
     f.deliver(&relay, &contact_goes_first(&f));
 
-    // The relay does not say whether the contact has a newer list.
+    // The relay does not say whether the contact has a newer list: of that
+    // one, or of any.
     let contact = f.contact.identity_id().unwrap().unwrap();
-    *relay.probe.no_list_of.lock().unwrap() = contact;
-    f.sync(&relay);
-    assert_eq!(waiting(&relay), 1);
-    relay.probe.no_list_of.lock().unwrap().clear();
+    for code in [500, 429] {
+        let contact = contact.clone();
+        relay.refuses(move |request| match request {
+            Payload::ManifestGet { identity_id } => (*identity_id == contact).then_some(code),
+            _ => None,
+        });
+        f.sync(&relay);
+        assert_eq!(waiting(&relay), 1);
+    }
+    relay.refuses_nothing();
     assert!(f.sync(&relay).changes.iter().any(is_forbidden));
     assert_eq!(waiting(&relay), 0);
     let after = mine.load_group(&f.group).unwrap();
@@ -675,8 +682,12 @@ fn a_change_waits_for_the_list_that_explains_it() {
     assert_eq!(notice.notice, Some(Notice::OutOfSync));
     assert_eq!(notice.sender_identity, None);
 
-    // The relay has the list.
+    // The relay has the list, and does not give it the first time.
     relay.probe.manifests.lock().unwrap().push(list);
+    relay.refuses(|request| matches!(request, Payload::ManifestGet { .. }).then_some(429));
+    f.sync(&relay);
+    assert_eq!((f.texts().len(), waiting(&relay)), (0, 500));
+    relay.refuses_nothing();
     while f.sync(&relay).more() {}
     let texts: Vec<_> = (1..500).map(|n| n.to_string()).collect();
     assert!(f.texts() == texts, "a text is missing or out of place");

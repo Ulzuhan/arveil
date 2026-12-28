@@ -64,6 +64,25 @@ class TamperTest(RigScenario):
         paused = self.paused(alice, bob, group=group)
         self.expect(not paused, paused)
 
+    def test_a_message_goes_out_while_one_of_the_known_routes_works(self):
+        alice, bob = self.rig.enroll("alice", "bob")
+        mallory = self.rig.enroll("mallory", cli=self.rig.tampering_cli)
+        # An older conversation of Bob's gives another route to Alice's mailbox.
+        line = alice.route.split(":")
+        line[7] = "00" * 32
+        mallory.start(bob, env={"ARVEIL_TAMPER": "roster=" + ":".join(line)})
+        bob.sync()
+        # Conversations are kept with the second in which they start.
+        bob.change("UPDATE conversations SET created_at = created_at - 60")
+        group = alice.start(bob)
+        bob.sync()
+        routes = bob.query("SELECT DISTINCT write_cap FROM peers WHERE mailbox = ?", alice.mailbox)
+        self.assertEqual(len(routes), 2)
+
+        for text in ("one", "two"):
+            bob.send(text, group)
+        self.expect(alice.sync().messages == ["one", "two"], "alice did not get what bob wrote")
+
     def test_a_message_is_kept_whatever_the_id_of_its_delivery(self):
         alice, bob = self.pair(self.rig.tampering_cli)
         bob.sync()

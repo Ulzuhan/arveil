@@ -173,6 +173,11 @@ void main() {
     );
     expect(FailureLog.codes, hasLength(FailureLog.limit));
     expect(FailureLog.codes.last, 'transport:sync');
+    FailureLog.recordRefused('key-packages');
+    expect(FailureLog.codes, hasLength(FailureLog.limit));
+    expect(FailureLog.codes.last, 'refused:key-packages');
+    FailureLog.recordRefused('/srv/SECRET-PATH');
+    expect(FailureLog.codes.last, 'refused:unknown');
   });
 
   test(

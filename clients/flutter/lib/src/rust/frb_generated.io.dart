@@ -79,6 +79,9 @@ abstract class ArveilRustApiImplPlatform extends BaseApiImpl<ArveilRustWire> {
   AttachmentView dco_decode_attachment_view(dynamic raw);
 
   @protected
+  BlockedDeviceView dco_decode_blocked_device_view(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -190,6 +193,9 @@ abstract class ArveilRustApiImplPlatform extends BaseApiImpl<ArveilRustWire> {
 
   @protected
   List<ArchiveEntryView> dco_decode_list_archive_entry_view(dynamic raw);
+
+  @protected
+  List<BlockedDeviceView> dco_decode_list_blocked_device_view(dynamic raw);
 
   @protected
   List<CardOfferView> dco_decode_list_card_offer_view(dynamic raw);
@@ -397,6 +403,11 @@ abstract class ArveilRustApiImplPlatform extends BaseApiImpl<ArveilRustWire> {
   AttachmentView sse_decode_attachment_view(SseDeserializer deserializer);
 
   @protected
+  BlockedDeviceView sse_decode_blocked_device_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
@@ -524,6 +535,11 @@ abstract class ArveilRustApiImplPlatform extends BaseApiImpl<ArveilRustWire> {
 
   @protected
   List<ArchiveEntryView> sse_decode_list_archive_entry_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BlockedDeviceView> sse_decode_list_blocked_device_view(
     SseDeserializer deserializer,
   );
 
@@ -788,6 +804,12 @@ abstract class ArveilRustApiImplPlatform extends BaseApiImpl<ArveilRustWire> {
   );
 
   @protected
+  void sse_encode_blocked_device_view(
+    BlockedDeviceView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -961,6 +983,12 @@ abstract class ArveilRustApiImplPlatform extends BaseApiImpl<ArveilRustWire> {
   @protected
   void sse_encode_list_archive_entry_view(
     List<ArchiveEntryView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_blocked_device_view(
+    List<BlockedDeviceView> self,
     SseSerializer serializer,
   );
 

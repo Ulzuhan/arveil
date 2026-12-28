@@ -249,7 +249,7 @@ fn render_change(change: StateChange) {
             state: DeliveryStatus::Undeliverable { reason },
             ..
         } => println!(
-            "undeliverable: mailbox {} refused the envelope ({reason})",
+            "undeliverable: an envelope for mailbox {} will not be sent again ({reason})",
             short_hex(&mailbox_id, 4)
         ),
         StateChange::DeliveryChanged { .. } => {}
@@ -308,6 +308,34 @@ fn render_change(change: StateChange) {
             println!("duplicate: delivery {} ignored", hex::encode(delivery_id))
         }
         StateChange::DeliveryRejected { reason, .. } => println!("rejected: {reason}"),
+        StateChange::MailboxBlocked {
+            mailbox_id,
+            full,
+            reason,
+            mut devices,
+        } => {
+            println!(
+                "waiting: mailbox {} takes nothing for now ({reason}); its envelopes stay queued, in order",
+                short_hex(&mailbox_id, 4)
+            );
+            // Each conversation names it.
+            devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+            devices.dedup_by(|a, b| a.device_id == b.device_id);
+            for device in devices {
+                let id = hex::encode(&device.device_id);
+                match (device.own, full) {
+                    (true, true) => println!(
+                        "  your device {id}: open it to read its mail, or revoke it from the administration device"
+                    ),
+                    (true, false) => println!("  your device {id}"),
+                    _ => println!("  device {id} of {}", short_hex(&device.identity_id, 4)),
+                }
+            }
+        }
+        StateChange::SyncStepFailed { step, reason } => println!(
+            "incomplete: the relay refused the step {} ({reason}); the next sync tries again",
+            step.name()
+        ),
         StateChange::DeliveryDeferred {
             delivery_id,
             reason,
@@ -503,10 +531,18 @@ pub fn sync(data_dir: &Path, bootstrap: &str) -> Result<(), CliError> {
     loop {
         let result = app.sync(bootstrap).map_err(cli_error)?;
         let more = result.more();
+        let mut changes = result.changes.iter();
+        let incomplete = changes.any(|c| matches!(c, StateChange::SyncStepFailed { .. }));
         render(result);
-        if !more {
-            return Ok(());
+        // The next round tries again what this one could not do.
+        if more {
+            continue;
         }
+        return if incomplete {
+            Err(CliError::Protocol("the sync is incomplete".into()))
+        } else {
+            Ok(())
+        };
     }
 }
 
