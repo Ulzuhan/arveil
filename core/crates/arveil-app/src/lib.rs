@@ -43,6 +43,7 @@ pub use conversation_ui::{ConversationRoute, RoutePreview};
 mod key_packages;
 mod notifications;
 mod onboarding;
+mod receive;
 mod recovery;
 #[cfg(feature = "tamper")]
 mod tamper;
@@ -59,7 +60,7 @@ pub use onboarding::{
 };
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -76,16 +77,21 @@ use arveil_core::client::{
 use arveil_core::delivery::{Delivery, EventSender, PagedEvent};
 use arveil_core::envelope::{self, EnvelopeContext, EnvelopeError, KIND_MLS};
 use arveil_core::identity::IdentityError;
-use arveil_core::mls::Engine;
+use arveil_core::mls::{Engine, GROUP_ID_LEN, JoinError};
 use arveil_core::storage::{SharedConn, StorageError};
 use futures_util::FutureExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use mls_rs::client_builder::MlsConfig;
-use mls_rs::group::{Group, ReceivedMessage};
-use mls_rs::{MlsMessage, WireFormat};
+use mls_rs::error::MlsError;
+use mls_rs::group::{ContentType, Group, ReceivedMessage};
+use mls_rs::{MlsMessage, MlsMessageDescription, WireFormat};
 use serde::{Deserialize, Serialize};
 
 use crate::carrier::{Bootstrap, CliError, Connection, FailureKind};
+use crate::receive::{
+    Failure, Held, MlsContext, PageOutcome, Receiver, RejectReason, Verdict, WaitReason, Waiting,
+    classify_client, classify_join, classify_mls, guarded, process_page,
+};
 
 fn storage_error<E: std::error::Error + 'static>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
     move |error| CliError::local(CliError::Storage, context, &error)
@@ -664,7 +670,16 @@ pub enum StateChange {
     DuplicateDelivery {
         delivery_id: Vec<u8>,
     },
+    /// An envelope that this sync could not read yet: it stays at the relay
+    /// and the next sync tries again.
     DeliveryDeferred {
+        delivery_id: Vec<u8>,
+        /// Its conversation, if this profile has it.
+        group_id: Option<Vec<u8>>,
+        reason: String,
+    },
+    /// An envelope that is of no use. The relay deletes it.
+    DeliveryRejected {
         delivery_id: Vec<u8>,
         reason: String,
     },
@@ -1364,9 +1379,19 @@ pub struct HistoryEvent {
     pub sender_label: Option<String>,
     /// Written by this identity, from this device or another of its own.
     pub own: bool,
-    /// For a device-change notice, what changed. Notices are local: nobody
-    /// wrote them to the conversation.
-    pub notice: Option<arveil_core::client::DeviceChange>,
+    /// For a notice, what it says. Notices are local: nobody wrote them to
+    /// the conversation.
+    pub notice: Option<Notice>,
+}
+
+/// What a notice in a conversation says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// Somebody linked or removed devices.
+    DevicesChanged(DeviceChange),
+    /// This device lost messages that will not come back: of the person who
+    /// sent the event, if it has one, or of anybody.
+    OutOfSync,
 }
 
 /// One page of a conversation, newest first. `next` is the cursor for the
@@ -3912,9 +3937,13 @@ fn history_event(
         Vec::new()
     };
     let by = attribution(session, group, &row)?;
-    let notice = (row.kind == arveil_core::delivery::DEVICES_CHANGED)
-        .then(|| arveil_core::client::DeviceChange::decode(&row.body))
-        .flatten();
+    let notice = match row.kind.as_str() {
+        arveil_core::delivery::DEVICES_CHANGED => {
+            DeviceChange::decode(&row.body).map(Notice::DevicesChanged)
+        }
+        arveil_core::delivery::OUT_OF_SYNC => Some(Notice::OutOfSync),
+        _ => None,
+    };
     Ok(HistoryEvent {
         attachment: attachment_ui::summary(&session.delivery, &row.event_id, &row.kind, &row.body)?,
         cursor: row.cursor,
@@ -4269,6 +4298,10 @@ fn enqueue_for(
     let delivery_id = random_delivery_id()?;
     #[cfg(feature = "tamper")]
     let delivery_id = tamper::delivery_id(delivery_id)?;
+    #[cfg(feature = "tamper")]
+    let unreadable = tamper::unreadable()?;
+    #[cfg(feature = "tamper")]
+    let mls_bytes = unreadable.as_deref().unwrap_or(mls_bytes);
     let ctx = EnvelopeContext::new(&s.realm.realm_id, mailbox, &delivery_id);
     let sealed = envelope::seal(hpke, &ctx, KIND_MLS, mls_bytes).map_err(|error| match error {
         EnvelopeError::TooLarge(_) => CliError::Domain(error.to_string()),
@@ -4880,7 +4913,11 @@ async fn start_with_operation(
         kps.push(kp);
     }
 
-    let mut group = engine.create_group().map_err(protocol_error("mls"))?;
+    #[cfg(not(feature = "tamper"))]
+    let created = engine.create_group();
+    #[cfg(feature = "tamper")]
+    let created = tamper::create_group(&engine)?;
+    let mut group = created.map_err(protocol_error("mls"))?;
     let mut cb = group.commit_builder();
     for kp in kps {
         cb = cb.add_member(kp).map_err(domain_error("mls add"))?;
@@ -5249,16 +5286,30 @@ fn own_sender(s: &Session) -> EventSender {
 }
 
 /// Process one decrypted MLS message inside the receive unit. `event_id` is
-/// the one of the event it may leave in the history.
+/// the one of the event it may leave in the history. `checked` has whose
+/// device lists the relay was asked for in this sync.
 fn handle_mls<C: MlsConfig>(
     s: &Session,
     engine: &Engine<C>,
     msg: MlsMessage,
     event_id: &[u8],
-) -> Result<StateChange, CliError> {
+    checked: &HashSet<Vec<u8>>,
+) -> Result<StateChange, Failure> {
     match msg.wire_format() {
         WireFormat::Welcome => {
-            let mut group = engine.join(&msg).map_err(protocol_error("mls join"))?;
+            let joined = guarded(|| {
+                #[cfg(test)]
+                receive::tests::give_up_on(event_id);
+                engine.join(&msg)
+            })?;
+            let mut group = joined.map_err(classify_join)?;
+            if s.client
+                .conversation(group.group_id())
+                .map_err(storage_error("conversation"))?
+                .is_some()
+            {
+                return Err(classify_join(JoinError::KnownGroup));
+            }
             group
                 .write_to_storage()
                 .map_err(storage_error("mls persist"))?;
@@ -5291,10 +5342,32 @@ fn handle_mls<C: MlsConfig>(
                     description: "declined conversation: dropped".into(),
                 });
             }
-            let mut group = engine.load_group(&gid).map_err(storage_error("mls load"))?;
-            let received = group
-                .process_incoming_message(msg)
-                .map_err(protocol_error("mls process"))?;
+            let mut group = engine.load_group(&gid).map_err(|error| match error {
+                // No invitation to it can be accepted.
+                MlsError::GroupNotFound if gid.len() != GROUP_ID_LEN => {
+                    classify_join(JoinError::GroupIdLength(gid.len()))
+                }
+                MlsError::GroupNotFound => Failure::Wait(WaitReason::UnknownGroup),
+                error => Failure::Local(storage_error("mls load")(error)),
+            })?;
+            let message_epoch = msg.epoch();
+            let processed = guarded(|| {
+                #[cfg(test)]
+                receive::tests::give_up_on(event_id);
+                group.process_incoming_message(msg)
+            })?;
+            let received = match processed {
+                Ok(received) => received,
+                Err(error) => {
+                    let context = MlsContext {
+                        message_epoch,
+                        group_epoch: group.current_epoch(),
+                        own_leaf: group.current_member_index(),
+                        manifests_fresh: lists_checked(s, &gid, checked)?,
+                    };
+                    return Err(classify_mls(error, &context));
+                }
+            };
             group
                 .write_to_storage()
                 .map_err(storage_error("mls persist"))?;
@@ -5324,7 +5397,7 @@ fn handle_mls<C: MlsConfig>(
                                     creator: false,
                                     peers: peers.clone(),
                                 })
-                                .map_err(storage_error("conversation"))?;
+                                .map_err(classify_client("roster", RejectReason::Content))?;
                             let sender = event_sender(s, &group, &gid, app.sender_index)?
                                 .and_then(|sender| sender.identity_id);
                             requests::classify(s, &gid, sender.as_deref(), &peers)?;
@@ -5362,7 +5435,8 @@ fn handle_mls<C: MlsConfig>(
                                         description: format!("manifest {got} already superseded"),
                                     });
                                 }
-                                accepted => accepted.map_err(domain_error("manifest"))?,
+                                accepted => accepted
+                                    .map_err(classify_client("manifest", RejectReason::Manifest))?,
                             };
                             if !change.is_empty() {
                                 // Inside the receive unit: the notices commit
@@ -5421,7 +5495,12 @@ fn handle_mls<C: MlsConfig>(
                         "hello" => {
                             let sender = event_sender(s, &group, &gid, app.sender_index)?
                                 .and_then(|sender| sender.identity_id);
-                            requests::receive_hello(s, &gid, sender.as_deref(), &ev.body)
+                            Ok(requests::receive_hello(
+                                s,
+                                &gid,
+                                sender.as_deref(),
+                                &ev.body,
+                            )?)
                         }
                         other => Ok(StateChange::MlsMessageProcessed {
                             group_id: gid,
@@ -5440,10 +5519,28 @@ fn handle_mls<C: MlsConfig>(
                 }),
             }
         }
-        other => Err(CliError::Protocol(format!(
+        other => Err(Failure::Reject(RejectReason::Envelope(format!(
             "unexpected MLS wire format {other:?}"
-        ))),
+        )))),
     }
+}
+
+/// Whether the relay was asked in this sync for the device lists of everybody
+/// in a conversation. Somebody this device has just learned of was not.
+fn lists_checked(
+    s: &Session,
+    group_id: &[u8],
+    checked: &HashSet<Vec<u8>>,
+) -> Result<bool, CliError> {
+    let conversation = s
+        .client
+        .conversation(group_id)
+        .map_err(storage_error("conversation"))?;
+    Ok(checked.contains(&s.identity_id)
+        && conversation.is_some_and(|conversation| {
+            let mut peers = conversation.peers.iter();
+            !conversation.peers.is_empty() && peers.all(|peer| checked.contains(&peer.identity))
+        }))
 }
 
 /// Envelopes asked for at once.
@@ -5452,8 +5549,9 @@ const PAGE: u16 = 50;
 const SMALL_PAGE: u16 = 3;
 /// Envelopes named in one acknowledgement.
 const MAX_ACK: usize = 100;
-/// One sync stops here, so that whatever waits for it, such as revoking a
-/// device or closing the profile, does not wait for a mailbox of thousands.
+/// One sync stops when it is done with this many envelopes, so that whatever
+/// waits for it, such as revoking a device or closing the profile, does not
+/// wait for a mailbox of thousands.
 const MAX_SYNC_ENVELOPES: usize = 500;
 
 /// What a sync read from the mailbox.
@@ -5470,25 +5568,33 @@ struct Mail {
 /// end, since the relay also limits them by size. Each page is acknowledged
 /// before the next is asked for, so the last read finds whatever arrived
 /// meanwhile, and what was read stays read if the connection is lost.
+///
+/// It always starts at the beginning: what is there is what this device did
+/// not acknowledge, because it still waits for something or because the relay
+/// went back to an earlier copy.
 async fn read_mailbox<C: MlsConfig>(
     config: &ProfileConfig,
     s: &Session,
     b: &Bootstrap,
-    engine: &Engine<C>,
     conn: &mut Connection,
-    m: &OwnMailbox,
+    receiver: &mut MailReceiver<'_, C>,
 ) -> Result<Mail, CliError> {
+    let m = receiver.mailbox;
+    // What earlier syncs kept and could not acknowledge.
+    let unacked = s
+        .delivery
+        .unacked(&m.mailbox_id)
+        .map_err(storage_error("inbox"))?;
+    acknowledge(s, conn, m, &unacked).await?;
     let mut mail = Mail {
-        // What earlier syncs kept and could not acknowledge.
-        acked: acknowledge(s, conn, m).await?,
+        acked: unacked.len(),
         ..Mail::default()
     };
-    let mut cursor = s
-        .delivery
-        .cursor(&m.mailbox_id)
-        .map_err(storage_error("cursor"))? as u64;
+    let mut held = Held::default();
+    let mut cursor = 0;
     let mut small_until = 0;
-    while mail.fetched < MAX_SYNC_ENVELOPES {
+    // What waits does not count: it is read again in every sync.
+    while mail.fetched < held.len() + MAX_SYNC_ENVELOPES {
         let page = if mail.fetched < small_until {
             SMALL_PAGE
         } else {
@@ -5516,45 +5622,29 @@ async fn read_mailbox<C: MlsConfig>(
             Err(e) => return Err(e),
         };
         mail.fetched += items.len();
+        let last = items.iter().map(|item| item.seq).max().unwrap_or(0);
 
-        // Envelopes are processed in sequence order. The first one that
-        // cannot be processed stops the pass: later ones may depend on it
-        // (a roster after a commit), and the cursor only advances past what
-        // was processed or deduplicated, so the rest is retried next time.
-        let mut advanced_to = cursor;
-        let mut deferred = false;
-        for item in &items {
-            match receive(s, engine, m, item) {
-                Ok(Some(change)) => {
-                    mail.new += 1;
-                    record_change(change);
-                }
-                Ok(None) => record_change(StateChange::DuplicateDelivery {
-                    delivery_id: item.delivery_id.clone(),
-                }),
-                // Not a matter of this envelope: none can be kept until there
-                // is room, and the person has to know.
-                Err(e) if e.kind() == FailureKind::NoSpace => return Err(e),
-                Err(e) => {
-                    record_change(StateChange::DeliveryDeferred {
-                        delivery_id: item.delivery_id.clone(),
-                        reason: e.to_string(),
-                    });
-                    deferred = true;
-                    break;
-                }
-            }
-            advanced_to = item.seq;
-        }
-        mail.acked += acknowledge(s, conn, m).await?;
-        s.delivery
-            .set_cursor(&m.mailbox_id, advanced_to as i64)
-            .map_err(storage_error("cursor"))?;
+        let mut outcome = PageOutcome::default();
+        // Another operation may have changed a conversation meanwhile.
+        receiver.epochs.clear();
+        let processed = process_page(items, &mut held, receiver, &mut outcome);
+        mail.new += outcome.applied;
+        outcome.changes.into_iter().for_each(record_change);
+        processed?;
+        acknowledge(s, conn, m, &outcome.ack).await?;
+        mail.acked += outcome.ack.len();
         // Only a page that goes further can lead to another one.
-        if deferred || advanced_to <= cursor {
+        if last <= cursor {
+            for (delivery_id, waiting) in held.waiting() {
+                record_change(StateChange::DeliveryDeferred {
+                    delivery_id: delivery_id.to_vec(),
+                    group_id: waiting.known.then(|| waiting.group.clone()),
+                    reason: waiting.reason.to_string(),
+                });
+            }
             return Ok(mail);
         }
-        cursor = advanced_to;
+        cursor = last;
         // What was written meanwhile does not wait for the whole mailbox. A
         // failure is told when the sync publishes at its end.
         let _ = publish_pending(config, s, conn).await;
@@ -5563,53 +5653,199 @@ async fn read_mailbox<C: MlsConfig>(
     Ok(mail)
 }
 
-/// Keep one envelope and what it changes, together. `None` if it was already
-/// here.
-fn receive<C: MlsConfig>(
-    s: &Session,
-    engine: &Engine<C>,
-    m: &OwnMailbox,
-    item: &EnvelopeItem,
-) -> Result<Option<StateChange>, CliError> {
-    let ctx = EnvelopeContext::new(&s.realm.realm_id, &m.mailbox_id, &item.delivery_id);
-    s.client.unit_of_work(|| {
-        if !s
-            .delivery
-            .record_incoming(&m.mailbox_id, &item.delivery_id, item.seq as i64)
-            .map_err(storage_error("inbox"))?
-        {
-            return Ok(None);
-        }
-        let inner = envelope::open(
-            &s.device.keys.envelope_hpke.private,
-            &ctx,
-            &envelope::Sealed {
-                enc: item.hpke_enc.clone(),
-                ciphertext: item.ciphertext.clone(),
-            },
-        )
-        .map_err(protocol_error("open"))?;
-        let msg = MlsMessage::from_bytes(&inner.payload).map_err(protocol_error("mls parse"))?;
-        let event_id = s
-            .delivery
-            .event_id_for(&m.mailbox_id, &item.delivery_id)
-            .map_err(storage_error("event"))?;
-        handle_mls(s, engine, msg, &event_id).map(Some)
-    })
+/// Puts what arrives in the profile.
+struct MailReceiver<'a, C: MlsConfig> {
+    s: &'a Session,
+    engine: &'a Engine<C>,
+    mailbox: &'a OwnMailbox,
+    /// Whose device lists the relay was asked for in this sync.
+    checked: HashSet<Vec<u8>>,
+    /// The epoch of the conversations for which something waits, so that a page
+    /// does not load them for each message of a later epoch or that is refused.
+    epochs: HashMap<Vec<u8>, u64>,
 }
 
-/// Tell the relay what this device keeps, which it can then delete. Returns
-/// how many envelopes that was.
+impl<C: MlsConfig> MailReceiver<'_, C> {
+    fn open(&self, item: &EnvelopeItem) -> Result<MlsMessage, RejectReason> {
+        let ctx = EnvelopeContext::new(
+            &self.s.realm.realm_id,
+            &self.mailbox.mailbox_id,
+            &item.delivery_id,
+        );
+        let sealed = envelope::Sealed {
+            enc: item.hpke_enc.clone(),
+            ciphertext: item.ciphertext.clone(),
+        };
+        let key = &self.s.device.keys.envelope_hpke.private;
+        let inner = envelope::open(key, &ctx, &sealed)
+            .map_err(|error| RejectReason::Envelope(error.to_string()))?;
+        MlsMessage::from_bytes(&inner.payload)
+            .map_err(|error| RejectReason::Envelope(error.to_string()))
+    }
+
+    fn record(&self, item: &EnvelopeItem) -> Result<bool, CliError> {
+        self.s
+            .delivery
+            .record_incoming(&self.mailbox.mailbox_id, &item.delivery_id, item.seq as i64)
+            .map_err(storage_error("inbox"))
+    }
+
+    /// The epoch of a conversation, if this device is in it.
+    fn epoch(&self, group: &[u8]) -> Result<Option<u64>, CliError> {
+        if let Some(epoch) = self.epochs.get(group) {
+            return Ok(Some(*epoch));
+        }
+        match self.engine.load_group(group) {
+            Ok(group) => Ok(Some(group.current_epoch())),
+            Err(MlsError::GroupNotFound) => Ok(None),
+            Err(error) => Err(storage_error("mls load")(error)),
+        }
+    }
+
+    /// The only other person in a conversation, if every device in it but this
+    /// one is known to be theirs.
+    fn only_other(&self, gid: &[u8]) -> Result<Option<Vec<u8>>, CliError> {
+        let group = self.engine.load_group(gid);
+        let group = group.map_err(storage_error("mls load"))?;
+        let mut people = HashSet::new();
+        for member in group.roster().members_iter() {
+            if member.index != group.current_member_index() {
+                let device = event_sender(self.s, &group, gid, member.index)?;
+                people.insert(device.and_then(|device| device.identity_id));
+            }
+        }
+        let mut people = people.into_iter();
+        Ok(match (people.next(), people.next()) {
+            (Some(only), None) => only.filter(|who| *who != self.s.identity_id),
+            _ => None,
+        })
+    }
+
+    /// Say in a conversation that messages of it were lost, naming who wrote
+    /// them only if it can be nobody else.
+    fn notice_loss(&self, group: &[u8], reason: &RejectReason) -> Result<(), CliError> {
+        let s = self.s;
+        let lost = matches!(
+            reason,
+            RejectReason::TooFarAhead { .. } | RejectReason::OverLimit
+        );
+        if !lost || requests::declined(s, group)? {
+            return Ok(());
+        }
+        let conversation = s.client.conversation(group);
+        let conversation = conversation.map_err(storage_error("conversation"))?;
+        let (Some(_), Some(now)) = (conversation, self.epoch(group)?) else {
+            return Ok(());
+        };
+        // Nothing says who wrote what this device did not open. Of what it
+        // opened, only the present members can have written in this epoch.
+        let (epoch, only) = match reason {
+            RejectReason::TooFarAhead { epoch } if *epoch == now => (now, self.only_other(group)?),
+            RejectReason::TooFarAhead { epoch } => (*epoch, None),
+            _ => (now, None),
+        };
+        s.delivery
+            .record_out_of_sync(group, epoch, only)
+            .map_err(storage_error("notice"))
+    }
+}
+
+impl<C: MlsConfig> Receiver for MailReceiver<'_, C> {
+    fn receive(&mut self, item: &EnvelopeItem) -> Result<Verdict, CliError> {
+        let s = self.s;
+        let mut group = None;
+        let mut change = false;
+        let kept = s.client.unit_of_work(|| {
+            if !self.record(item)? {
+                return Ok(None);
+            }
+            let msg = self.open(item).map_err(Failure::Reject)?;
+            group = msg.group_id().map(<[u8]>::to_vec);
+            change = is_group_change(&msg);
+            let now = group.as_ref().and_then(|group| self.epochs.get(group));
+            if let (Some(now), Some(epoch)) = (now, msg.epoch())
+                && epoch > *now
+                && matches!(
+                    msg.wire_format(),
+                    WireFormat::PrivateMessage | WireFormat::PublicMessage
+                )
+            {
+                return Err(Failure::Wait(WaitReason::FutureEpoch(epoch)));
+            }
+            let event_id = s
+                .delivery
+                .event_id_for(&self.mailbox.mailbox_id, &item.delivery_id)
+                .map_err(storage_error("event"))?;
+            handle_mls(s, self.engine, msg, &event_id, &self.checked).map(Some)
+        });
+        Ok(match kept {
+            Ok(Some(change)) => {
+                if let StateChange::CommitApplied {
+                    group_id, epoch, ..
+                } = &change
+                {
+                    self.epochs.insert(group_id.clone(), *epoch);
+                }
+                Verdict::Applied(change)
+            }
+            Ok(None) => Verdict::Duplicate,
+            Err(Failure::Reject(reason)) => Verdict::Rejected { group, reason },
+            Err(Failure::Wait(reason)) => {
+                let group = group.unwrap_or_default();
+                if let Some(epoch) = self.epoch(&group)? {
+                    self.epochs.insert(group.clone(), epoch);
+                }
+                let known = s
+                    .client
+                    .conversation(&group)
+                    .map_err(storage_error("conversation"))?
+                    .is_some();
+                Verdict::Waiting(Waiting {
+                    group,
+                    known,
+                    change,
+                    reason,
+                })
+            }
+            Err(Failure::Local(error)) => return Err(error),
+        })
+    }
+
+    fn discard(
+        &mut self,
+        item: &EnvelopeItem,
+        group: Option<&[u8]>,
+        reason: &RejectReason,
+    ) -> Result<(), CliError> {
+        self.s.client.unit_of_work(|| {
+            self.record(item)?;
+            group.map_or(Ok(()), |group| self.notice_loss(group, reason))
+        })
+    }
+}
+
+/// What a message says of itself, before it is checked.
+fn is_group_change(msg: &MlsMessage) -> bool {
+    matches!(
+        msg.description(),
+        MlsMessageDescription::PrivateProtocolMessage {
+            content_type: ContentType::Commit,
+            ..
+        } | MlsMessageDescription::PublicProtocolMessage {
+            content_type: ContentType::Commit,
+            ..
+        }
+    )
+}
+
+/// Tell the relay what this device is done with, which it can then delete.
 async fn acknowledge(
     s: &Session,
     conn: &mut Connection,
     m: &OwnMailbox,
-) -> Result<usize, CliError> {
-    let unacked = s
-        .delivery
-        .unacked(&m.mailbox_id)
-        .map_err(storage_error("inbox"))?;
-    for group in unacked.chunks(MAX_ACK) {
+    delivery_ids: &[Vec<u8>],
+) -> Result<(), CliError> {
+    for group in delivery_ids.chunks(MAX_ACK) {
         let ids = group.iter().cloned().map(serde_bytes::ByteBuf::from);
         let reply = conn
             .request(Payload::EnvelopeAck {
@@ -5625,7 +5861,7 @@ async fn acknowledge(
             .mark_acked(&m.mailbox_id, group)
             .map_err(storage_error("inbox"))?;
     }
-    Ok(unacked.len())
+    Ok(())
 }
 
 /// `arveil chat sync --data-dir D <bootstrap>`
@@ -5653,9 +5889,16 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     // Revocations first: a commit that removes a revoked leaf is only
     // acceptable once this device has verified the manifest that
     // revoked it.
-    refresh_manifests(&s, &mut conn).await?;
+    let checked = refresh_manifests(&s, &mut conn).await?;
     replenish_key_packages(&s, &mut conn).await?;
-    let mail = read_mailbox(config, &s, &b, &engine, &mut conn, &m).await?;
+    let mut receiver = MailReceiver {
+        s: &s,
+        engine: &engine,
+        mailbox: &m,
+        checked,
+        epochs: HashMap::new(),
+    };
+    let mail = read_mailbox(config, &s, &b, &mut conn, &mut receiver).await?;
     // An in-person code is believed once its sender binds to a signed
     // credential; a network failure here waits for the next sync.
     let _ = requests::settle_in_person(&s, &engine, &mut conn).await;
@@ -5689,7 +5932,15 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
 /// device's conversations, including its own. The in-group copy catches a
 /// relay that hides versions; this catches a group that has not carried the
 /// manifest yet. Both are verified under the root already stored.
-async fn refresh_manifests(s: &Session, conn: &mut Connection) -> Result<(), CliError> {
+///
+/// Returns the identities whose newest list this device now has, as far as the
+/// relay says. An older list counts, since that of this device is newer, and
+/// so does none at all; one that the relay refuses to give, or that is not
+/// valid, does not.
+async fn refresh_manifests(
+    s: &Session,
+    conn: &mut Connection,
+) -> Result<HashSet<Vec<u8>>, CliError> {
     let mut identities: Vec<Vec<u8>> = vec![s.identity_id.clone()];
     for c in s
         .client
@@ -5702,17 +5953,28 @@ async fn refresh_manifests(s: &Session, conn: &mut Connection) -> Result<(), Cli
             }
         }
     }
+    let mut checked = HashSet::new();
     for id in identities {
         let signed = match conn
             .request(Payload::ManifestGet {
                 identity_id: id.clone(),
             })
-            .await?
+            .await
         {
-            Payload::ManifestLatest { manifest } => manifest,
-            other => return Err(CliError::Protocol(format!("unexpected reply: {other:?}"))),
+            Ok(Payload::ManifestLatest { manifest }) => manifest,
+            Ok(other) => return Err(CliError::Protocol(format!("unexpected reply: {other:?}"))),
+            // The relay answered, and may still answer about the others.
+            Err(error @ CliError::Relay { .. }) if error.kind() == FailureKind::Protocol => {
+                record_change(StateChange::ManifestRejected {
+                    identity_id: id,
+                    reason: error.to_string(),
+                });
+                continue;
+            }
+            Err(error) => return Err(error),
         };
         if signed.is_empty() {
+            checked.insert(id);
             continue;
         }
         let accepted = if id == s.identity_id {
@@ -5728,24 +5990,38 @@ async fn refresh_manifests(s: &Session, conn: &mut Connection) -> Result<(), Cli
             })
         };
         match accepted {
-            Ok((body, true)) => record_change(StateChange::ManifestUpdated {
-                identity_id: id.clone(),
-                sequence: body.manifest_sequence,
-                active_devices: body.active_credential_hashes.len(),
-                revoked_devices: body.revoked_credential_hashes.len(),
-                source: ManifestSource::Realm,
-                already_known: false,
-            }),
-            Ok((_, false)) => {}
+            Ok((body, new)) => {
+                if new {
+                    record_change(StateChange::ManifestUpdated {
+                        identity_id: id.clone(),
+                        sequence: body.manifest_sequence,
+                        active_devices: body.active_credential_hashes.len(),
+                        revoked_devices: body.revoked_credential_hashes.len(),
+                        source: ManifestSource::Realm,
+                        already_known: false,
+                    });
+                }
+                checked.insert(id);
+            }
+            Err(error @ ClientError::Sqlite(_)) => return Err(storage_error("manifest")(error)),
             // A relay that serves an older or forked manifest is reported,
             // never applied (I-08).
-            Err(error) => record_change(StateChange::ManifestRejected {
-                identity_id: id,
-                reason: error.to_string(),
-            }),
+            Err(error) => {
+                record_change(StateChange::ManifestRejected {
+                    identity_id: id.clone(),
+                    reason: error.to_string(),
+                });
+                let older = matches!(
+                    error,
+                    ClientError::Identity(IdentityError::ManifestRollback { .. })
+                );
+                if older {
+                    checked.insert(id);
+                }
+            }
         }
     }
-    Ok(())
+    Ok(checked)
 }
 
 /// CLI sync and GUI replenishment use the same persisted retry batch.

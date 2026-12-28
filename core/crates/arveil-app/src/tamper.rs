@@ -14,6 +14,11 @@ enum Operation {
     Roster(String),
     /// Choose the delivery id of every envelope, in hexadecimal.
     Delivery(Vec<u8>),
+    /// Send this many bytes that mean nothing in place of the MLS message.
+    Unreadable(usize),
+    /// Choose the id of the conversation that is started (hexadecimal; it
+    /// may be empty).
+    Group(Vec<u8>),
 }
 
 /// A request that is not understood is an error: a scenario must not pass
@@ -26,6 +31,8 @@ fn operation() -> Result<Option<Operation>, CliError> {
         Some(("repeat", count)) => count.parse().map(Operation::Repeat).ok(),
         Some(("roster", line)) => Some(Operation::Roster(line.to_owned())),
         Some(("delivery", id)) => hex::decode(id).map(Operation::Delivery).ok(),
+        Some(("unreadable", size)) => size.parse().map(Operation::Unreadable).ok(),
+        Some(("group", id)) => hex::decode(id).map(Operation::Group).ok(),
         _ => None,
     }
     .map(Some)
@@ -54,5 +61,22 @@ pub(super) fn delivery_id(random: Vec<u8>) -> Result<Vec<u8>, CliError> {
     Ok(match operation()? {
         Some(Operation::Delivery(id)) => id,
         _ => random,
+    })
+}
+
+/// What the envelope carries when it is not the message it should.
+pub(super) fn unreadable() -> Result<Option<Vec<u8>>, CliError> {
+    Ok(match operation()? {
+        Some(Operation::Unreadable(size)) => Some(vec![0xff; size]),
+        _ => None,
+    })
+}
+
+pub(super) fn create_group<C: MlsConfig>(
+    engine: &Engine<C>,
+) -> Result<Result<Group<C>, MlsError>, CliError> {
+    Ok(match operation()? {
+        Some(Operation::Group(id)) => engine.create_group_named(id),
+        _ => engine.create_group(),
     })
 }

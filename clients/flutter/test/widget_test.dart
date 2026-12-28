@@ -11,6 +11,21 @@ import 'package:flutter_test/flutter_test.dart';
 const relay = 'arveil-bootstrap:v0:fixture';
 final invitation = 'ab' * 32;
 
+/// What a sync answers: unless told otherwise, that nothing was left.
+SyncView synced({
+  int read = 0,
+  bool more = false,
+  int rejected = 0,
+  int waiting = 0,
+  List<String> waitingIn = const [],
+}) => SyncView(
+  processedEnvelopes: read,
+  more: more,
+  rejected: rejected,
+  waiting: waiting,
+  waitingIn: waitingIn,
+);
+
 class FakeProfile implements Profile {
   SetupView state = const SetupView(
     administrator: false,
@@ -98,8 +113,7 @@ class FakeProfile implements Profile {
   @override
   void stopActivity({required BigInt generation}) {}
   @override
-  Future<SyncView> sync_({required String bootstrap}) async =>
-      const SyncView(processedEnvelopes: 0, more: false);
+  Future<SyncView> sync_({required String bootstrap}) async => synced();
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

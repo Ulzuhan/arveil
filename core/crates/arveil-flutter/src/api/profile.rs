@@ -12,7 +12,7 @@ use arveil_app::{
 use flutter_rust_bridge::frb;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering as AtomicOrdering};
 
 use crate::frb_generated::StreamSink;
 
@@ -25,6 +25,8 @@ pub struct Profile {
     watching: Arc<AtomicU64>,
     /// The same, for the loop waiting on activity notices (ADR-014).
     activity: Arc<AtomicU64>,
+    /// What the syncs that failed refused, which nobody was told yet.
+    untold: AtomicU32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +213,13 @@ pub struct SyncView {
     pub processed_envelopes: u32,
     /// It stopped at its limit: more may wait, for another sync to read.
     pub more: bool,
+    /// Envelopes of no use, which the relay deletes.
+    pub rejected: u32,
+    /// Envelopes that stay at the relay because something is missing to read
+    /// them. Only the last sync, without `more`, counts them.
+    pub waiting: u32,
+    /// The conversations of this profile that some of those belong to.
+    pub waiting_in: Vec<String>,
 }
 
 /// Why a profile could not be opened.
@@ -513,15 +522,18 @@ pub struct HistoryEventView {
     pub sender_label: Option<String>,
     /// Written by this identity, from this device or another of its own.
     pub own: bool,
-    /// For a device-change notice, what changed; its author is the sender.
+    /// For a notice, what it says about the sender of the event.
     pub notice: Option<NoticeView>,
 }
 
-/// A contact's devices changed. Counts only: no device is named.
+/// What a notice in a conversation says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NoticeView {
-    pub added: u32,
-    pub removed: u32,
+pub enum NoticeView {
+    /// Their devices changed. Counts only: no device is named.
+    DevicesChanged { added: u32, removed: u32 },
+    /// Messages of theirs were lost on this device, or of anybody if the
+    /// event has no sender. The new ones may not arrive either.
+    OutOfSync,
 }
 
 /// One page, oldest first within the page.
@@ -638,6 +650,7 @@ pub fn open_profile(dir: String, key: String) -> Result<Profile, ProfileError> {
         inner: Application::open(config).map_err(profile_error)?,
         watching: Arc::new(AtomicU64::new(0)),
         activity: Arc::new(AtomicU64::new(0)),
+        untold: AtomicU32::new(0),
     })
 }
 
@@ -649,6 +662,7 @@ pub fn open_unencrypted_profile(dir: String) -> Result<Profile, ProfileError> {
             .map_err(profile_error)?,
         watching: Arc::new(AtomicU64::new(0)),
         activity: Arc::new(AtomicU64::new(0)),
+        untold: AtomicU32::new(0),
     })
 }
 
@@ -1325,18 +1339,12 @@ impl Profile {
     }
 
     pub fn sync(&self, bootstrap: String) -> Result<SyncView, CommandError> {
-        let result = self.inner.sync(&bootstrap).map_err(command_error)?;
-        Ok(SyncView {
-            processed_envelopes: result
-                .changes
-                .iter()
-                .filter_map(|change| match change {
-                    arveil_app::StateChange::SyncCompleted { new, .. } => Some(*new as u32),
-                    _ => None,
-                })
-                .sum(),
-            more: result.more(),
-        })
+        let result = self.inner.sync(&bootstrap);
+        let result = result.map_err(|error| {
+            let until_then = error.partial_result().clone();
+            (until_then, command_error(error))
+        });
+        synced(result, &self.untold)
     }
 
     /// Register a fresh watch key for this device and return the credentials
@@ -1711,11 +1719,61 @@ fn event_view(event: HistoryEvent) -> HistoryEventView {
     }
 }
 
-fn notice_view(change: arveil_app::DeviceChange) -> NoticeView {
-    NoticeView {
-        added: change.added,
-        removed: change.removed,
+fn notice_view(notice: arveil_app::Notice) -> NoticeView {
+    match notice {
+        arveil_app::Notice::DevicesChanged(change) => NoticeView::DevicesChanged {
+            added: change.added,
+            removed: change.removed,
+        },
+        arveil_app::Notice::OutOfSync => NoticeView::OutOfSync,
     }
+}
+
+/// A sync that fails has no view, so the next one that works also counts what
+/// it had refused, which the relay does not send again.
+fn synced(
+    result: Result<arveil_app::OperationResult, (arveil_app::OperationResult, CommandError)>,
+    untold: &AtomicU32,
+) -> Result<SyncView, CommandError> {
+    match result {
+        Ok(result) => {
+            let mut view = sync_view(&result);
+            view.rejected += untold.swap(0, AtomicOrdering::AcqRel);
+            Ok(view)
+        }
+        Err((until_then, error)) => {
+            untold.fetch_add(sync_view(&until_then).rejected, AtomicOrdering::AcqRel);
+            Err(error)
+        }
+    }
+}
+
+fn sync_view(result: &arveil_app::OperationResult) -> SyncView {
+    let mut view = SyncView {
+        processed_envelopes: 0,
+        more: result.more(),
+        rejected: 0,
+        waiting: 0,
+        waiting_in: Vec::new(),
+    };
+    for change in &result.changes {
+        match change {
+            arveil_app::StateChange::SyncCompleted { new, .. } => {
+                view.processed_envelopes += *new as u32;
+            }
+            arveil_app::StateChange::DeliveryRejected { .. } => view.rejected += 1,
+            arveil_app::StateChange::DeliveryDeferred { group_id, .. } => {
+                view.waiting += 1;
+                if let Some(group) = group_id.as_deref().map(hex)
+                    && !view.waiting_in.contains(&group)
+                {
+                    view.waiting_in.push(group);
+                }
+            }
+            _ => {}
+        }
+    }
+    view
 }
 
 /// A group identifier arrives as the same hexadecimal the list handed out.
@@ -2173,6 +2231,63 @@ mod tests {
         // Same second: the later event first. No events and the same
         // second: the order they were started.
         assert_eq!(order, ["c", "b", "a", "d", "e"]);
+    }
+
+    #[test]
+    fn a_sync_says_what_it_could_not_read_without_saying_why() {
+        let waiting = |group: Option<u8>| arveil_app::StateChange::DeliveryDeferred {
+            delivery_id: vec![9; 16],
+            group_id: group.map(|byte| vec![byte; 2]),
+            reason: "reason".into(),
+        };
+        let rejected = arveil_app::StateChange::DeliveryRejected {
+            delivery_id: vec![8; 16],
+            reason: "reason".into(),
+        };
+        let view = sync_view(&arveil_app::OperationResult {
+            changes: vec![
+                rejected.clone(),
+                rejected,
+                waiting(Some(1)),
+                waiting(None),
+                waiting(Some(2)),
+                waiting(Some(1)),
+                arveil_app::StateChange::SyncCompleted {
+                    fetched: 9,
+                    new: 3,
+                    acked: 5,
+                    more: false,
+                },
+            ],
+            ..Default::default()
+        });
+        assert_eq!((view.processed_envelopes, view.more), (3, false));
+        assert_eq!((view.rejected, view.waiting), (2, 4));
+        assert_eq!(view.waiting_in, ["0101", "0202"]);
+    }
+
+    #[test]
+    fn what_a_failed_sync_refused_is_counted_by_the_next_one() {
+        let refused = |count| arveil_app::OperationResult {
+            changes: vec![
+                arveil_app::StateChange::DeliveryRejected {
+                    delivery_id: vec![8; 16],
+                    reason: "reason".into(),
+                };
+                count
+            ],
+            ..Default::default()
+        };
+        let untold = AtomicU32::new(0);
+        for count in [2, 1] {
+            let cut = CommandError::Transport {
+                operation: "sync".into(),
+                reason: "cut".into(),
+            };
+            assert!(synced(Err((refused(count), cut)), &untold).is_err());
+        }
+        assert_eq!(synced(Ok(refused(1)), &untold).unwrap().rejected, 4);
+        assert_eq!(synced(Ok(refused(0)), &untold).unwrap().rejected, 0);
     }
 
     #[test]

@@ -33,7 +33,6 @@ class DeliveryTest(RigScenario):
         received = bob.sync().messages
         self.expect(received == texts, f"{len(received)} of {len(texts)} texts arrived")
 
-    @pending("an envelope that had already been read is not acknowledged again")
     def test_a_message_sent_again_after_it_was_read_does_not_stay_at_the_relay(self):
         alice, bob = self.rig.enroll("alice", "bob")
         alice.start(bob)
@@ -75,7 +74,6 @@ class DeliveryTest(RigScenario):
         self.expect(carol.sync().messages == ["one", "two"] and "from carol" in alice.history,
                     "carol and alice stopped hearing from each other")
 
-    @pending("the first envelope that cannot be read ends the sync")
     def test_an_expired_invitation_does_not_stop_the_other_conversations(self):
         alice, bob, dave = self.rig.enroll("alice", "bob", "dave")
         dave.start(bob)
@@ -89,7 +87,6 @@ class DeliveryTest(RigScenario):
         self.assertNotIn("to a conversation bob never joined", messages, "the invitation did not expire")
         self.expect(messages == ["from dave"], "bob did not get what dave wrote")
 
-    @pending("the first envelope that cannot be read ends the sync")
     def test_a_group_change_that_never_arrives_does_not_stop_the_other_conversations(self):
         alice, bob, carol, dave = self.rig.enroll("alice", "bob", "carol", "dave")
         dave.start(bob)
@@ -104,7 +101,6 @@ class DeliveryTest(RigScenario):
         self.assertNotIn("after a change bob does not know", messages, "the change did not expire")
         self.expect(messages == ["from dave"], "bob did not get what dave wrote")
 
-    @pending("the first envelope that cannot be read ends the sync")
     def test_a_message_that_arrives_before_its_group_change_is_read_later(self):
         alice, bob, carol, eve = self.rig.enroll("alice", "bob", "carol", "eve")
         alice.start(bob, carol)

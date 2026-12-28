@@ -2,6 +2,7 @@ import 'package:arveil/l10n/l10n.dart';
 import 'package:arveil/main.dart';
 import 'package:arveil/src/appearance_page.dart';
 import 'package:arveil/src/contacts_page.dart';
+import 'package:arveil/src/conversations_page.dart';
 import 'package:arveil/src/profile_session.dart';
 import 'package:arveil/src/rust/api/profile.dart';
 import 'package:flutter/material.dart';
@@ -13,7 +14,8 @@ import 'conversation_view_test.dart' show HistoryProfile, message;
 import 'navigation_test.dart' show phone;
 import 'onboarding_test.dart' show AdminProfile;
 import 'settings_test.dart' show SettingsProfile;
-import 'widget_test.dart' show FakeProfile, destination, invitation, relay;
+import 'widget_test.dart'
+    show FakeProfile, destination, invitation, relay, synced;
 
 final at = DateTime.now().copyWith(hour: 18, minute: 40);
 
@@ -61,6 +63,20 @@ Future<void> openRich(WidgetTester tester, {FakeProfile? profile}) async {
   addTearDown(session.dispose);
   await tester.pumpWidget(ArveilApp(session: session));
   await settle(tester, find.text('Abrir perfil'));
+}
+
+/// Something waits for a conversation, and then the connection is lost.
+class CutProfile extends RichProfile {
+  bool _read = false;
+
+  @override
+  Future<SyncView> sync_({required String bootstrap}) async {
+    if (_read) {
+      throw const CommandError.transport(operation: 'sync', reason: '');
+    }
+    _read = true;
+    return synced(waiting: 1, waitingIn: ['g']);
+  }
 }
 
 /// Scrolls [finder] into view, building it first if a lazy list has not.
@@ -264,6 +280,25 @@ void main() {
       await settle(tester, appearance);
       expect(tester.takeException(), isNull, reason: 'appearance');
     });
+  });
+
+  testWidgets('what waits takes no room from a phone with its keyboard open', (
+    tester,
+  ) async {
+    await openRich(tester, profile: CutProfile());
+    await settle(tester, find.byKey(const Key('conversation-g')));
+    final waiting = find.byKey(const Key('messages-waiting'));
+    expect(waiting, findsOneWidget);
+    final page = find.byType(ConversationsPage);
+    await tester.widget<ConversationsPage>(page).controller.sync();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('conversation-offline')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    // It scrolls with the messages, where they will appear.
+    final history = find.byKey(const ValueKey('history-g'));
+    expect(find.descendant(of: history, matching: waiting), findsOneWidget);
   });
 
   testWidgets('main phone screens meet the tap target and label guidelines', (

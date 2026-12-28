@@ -4,8 +4,8 @@ use std::path::Path;
 
 use arveil_app::{
     Application, ApplicationError, ConversationHistory, DeliveryStatus, LocalAcceptance,
-    ManifestSource, MessageKind, OperationResult, RemovalOutcome, StateChange, UploadRestartReason,
-    short_hex,
+    ManifestSource, MessageKind, Notice, OperationResult, RemovalOutcome, StateChange,
+    UploadRestartReason, short_hex,
 };
 
 use crate::carrier::CliError;
@@ -307,9 +307,11 @@ fn render_change(change: StateChange) {
         StateChange::DuplicateDelivery { delivery_id } => {
             println!("duplicate: delivery {} ignored", hex::encode(delivery_id))
         }
+        StateChange::DeliveryRejected { reason, .. } => println!("rejected: {reason}"),
         StateChange::DeliveryDeferred {
             delivery_id,
             reason,
+            ..
         } => println!(
             "deferred: delivery {} could not be processed yet ({reason}); retrying next sync",
             hex::encode(delivery_id)
@@ -599,13 +601,20 @@ fn render_history(conversation: ConversationHistory) {
             );
             continue;
         }
-        if let Some(change) = event.notice {
-            println!(
-                "  [  notice] {}: {} device(s) added, {} removed",
-                event.sender_label.as_deref().unwrap_or("a contact"),
-                change.added,
-                change.removed
-            );
+        if let Some(notice) = event.notice {
+            let who = event.sender_label.as_deref();
+            match notice {
+                Notice::DevicesChanged(change) => println!(
+                    "  [  notice] {}: {} device(s) added, {} removed",
+                    who.unwrap_or("a contact"),
+                    change.added,
+                    change.removed
+                ),
+                Notice::OutOfSync => println!(
+                    "  [  notice] messages of {} were lost here; if new ones do not arrive, start another conversation",
+                    who.unwrap_or("somebody")
+                ),
+            }
             continue;
         }
         println!(

@@ -267,7 +267,14 @@ class DateSeparator extends StatelessWidget {
 
 /// A local notice inside a conversation, such as a device change.
 class NoticeChip extends StatelessWidget {
-  const NoticeChip({super.key, required this.text, this.detail, this.meta});
+  const NoticeChip({
+    super.key,
+    this.icon = Icons.verified_user_outlined,
+    required this.text,
+    this.detail,
+    this.meta,
+  });
+  final IconData icon;
   final String text;
   final String? detail;
   final String? meta;
@@ -291,7 +298,7 @@ class NoticeChip extends StatelessWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.verified_user_outlined, size: 16, color: c.accent),
+                  Icon(icon, size: 16, color: c.accent),
                   const SizedBox(width: ArveilShape.s2),
                   Flexible(
                     child: Text(

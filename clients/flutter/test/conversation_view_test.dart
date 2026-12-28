@@ -83,7 +83,7 @@ void main() {
         'n',
         day.add(const Duration(minutes: 6)),
         author: 'pablo',
-        notice: const NoticeView(added: 1, removed: 0),
+        notice: const NoticeView.devicesChanged(added: 1, removed: 0),
       ),
       message('b2', day.add(const Duration(minutes: 7)), author: 'pablo'),
       message('b3', day.add(const Duration(hours: 1)), author: 'pablo'),
@@ -108,6 +108,32 @@ void main() {
     expect(dayLabel(DateTime(2026, 9, 25), now: today), 'Hoy');
     expect(dayLabel(DateTime(2026, 9, 24), now: today), 'Ayer');
     expect(dayLabel(DateTime(2026, 9, 2), now: today), '2/9/2026');
+  });
+
+  testWidgets('lost messages are said once, and what to do about them', (
+    tester,
+  ) async {
+    await openChat(tester, phone, [
+      message('n1', now, author: 'Lucía', notice: const NoticeView.outOfSync()),
+      message('n2', now, notice: const NoticeView.outOfSync()),
+    ]);
+    expect(
+      find.text(
+        'Se han perdido mensajes de Lucía en esta conversación. Si no te '
+        'llegan los nuevos, empieza otra conversación con esa persona.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Se han perdido mensajes en esta conversación. Si no te llegan los '
+        'nuevos, empieza otra o pide que la empiecen.',
+      ),
+      findsOneWidget,
+    );
+    // Nobody signed it, and there is no number to compare.
+    expect(find.textContaining('firmado'), findsNothing);
+    expect(find.textContaining('número de seguridad'), findsNothing);
   });
 
   testWidgets('a group names authors on the first bubble of each run', (

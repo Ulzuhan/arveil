@@ -107,7 +107,7 @@ Valores iniciales propuestos para prototipo, configurables y sujetos a pruebas:
 | Página máxima de sobres | 100 sobres o 520 KiB, lo que llegue antes | Una página cabe siempre en un marco y trae al menos un sobre si hay alguno esperando |
 | Archivo máximo | 25 MiB | Límite aplicado antes y durante la carga |
 | TTL de blobs | 30 días desde carga completa | El historial remoto no garantiza adjuntos permanentes |
-| Espera de epoch futuro | 1.000 sobres o 16 MiB por grupo | Al superar el límite se requiere resincronización |
+| Sobres que esperan un cambio de grupo que falta | 500 sobres o 16 MiB por grupo, 800 sobres o 64 MiB en total | Se rechaza el más antiguo del grupo que más ocupa, y la conversación dice que se han perdido mensajes ([detalle](PROTOCOL.md#qué-hace-un-cliente-con-cada-sobre)) |
 
 El cliente conserva archivos que el usuario quiera archivar; el backup de historial solo preserva adjuntos incluidos explícitamente. Agotar cuota devuelve error visible y permite reintentar; no se descarta silenciosamente un mensaje presentado como entregado.
 

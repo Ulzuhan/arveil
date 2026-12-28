@@ -93,9 +93,12 @@ pub const OWN_KINDS: &[&str] = &["sent", "sent-file", "file-outgoing"];
 /// A contact's accepted manifest added or removed devices.
 pub const DEVICES_CHANGED: &str = "devices-changed";
 
+/// This device lost messages of the conversation that will not come back.
+pub const OUT_OF_SYNC: &str = "out-of-sync";
+
 /// Local notices about a conversation, not messages anybody wrote to it.
 /// They never count as unread, and no archive carries them.
-pub const NOTICE_KINDS: &[&str] = &[DEVICES_CHANGED];
+pub const NOTICE_KINDS: &[&str] = &[DEVICES_CHANGED, OUT_OF_SYNC];
 
 /// These kinds as the values of an SQL `IN` list.
 pub(crate) fn sql_kinds<'a>(kinds: impl IntoIterator<Item = &'a &'a str>) -> String {
@@ -368,6 +371,26 @@ impl Delivery {
                  (SELECT id FROM outbox WHERE state = 'accepted' ORDER BY id DESC LIMIT ?1)",
             params![count],
         )
+    }
+
+    /// Say in a conversation that messages of one epoch were lost, once for
+    /// each epoch. `identity` is who wrote them, if it can only be one.
+    pub fn record_out_of_sync(
+        &self,
+        group_id: &[u8],
+        epoch: u64,
+        identity: Option<Vec<u8>>,
+    ) -> Result<(), rusqlite::Error> {
+        let mut body = Vec::new();
+        ciborium::into_writer(&epoch, &mut body).expect("a number always encodes");
+        self.conn.lock().execute(
+            "INSERT INTO events (group_id, event_id, kind, body, sender_identity)
+             SELECT ?1, randomblob(16), ?2, ?3, ?4
+              WHERE NOT EXISTS (SELECT 1 FROM events
+                                 WHERE group_id = ?1 AND kind = ?2 AND body = ?3)",
+            params![group_id, OUT_OF_SYNC, body, identity],
+        )?;
+        Ok(())
     }
 
     /// Record an incoming delivery. Returns `false` if it was already

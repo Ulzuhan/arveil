@@ -712,6 +712,21 @@ class ConversationsPageState extends State<ConversationsPage>
     final named = _group;
     final row = _selectedRow;
     final unnamed = row == null ? const <PeerView>[] : unnamedPeople(row);
+    // Where the messages will appear, so that it takes no room from them.
+    final waiting = [
+      if (chat.waitingIn.contains(group))
+        // One node, or the one that announces itself would have no text.
+        MergeSemantics(
+          child: Semantics(
+            liveRegion: true,
+            child: NoticeChip(
+              key: const Key('messages-waiting'),
+              icon: Icons.hourglass_empty,
+              text: context.l10n.chatMessagesWaiting,
+            ),
+          ),
+        ),
+    ];
     return Column(
       children: [
         if (chat.sending)
@@ -758,9 +773,14 @@ class ConversationsPageState extends State<ConversationsPage>
                 ? const Center(child: CircularProgressIndicator())
                 : chat.events.isEmpty
                 ? SingleChildScrollView(
-                    child: EmptyState(
-                      icon: Icons.chat_bubble_outline,
-                      title: context.l10n.firstMessage,
+                    child: Column(
+                      children: [
+                        EmptyState(
+                          icon: Icons.chat_bubble_outline,
+                          title: context.l10n.firstMessage,
+                        ),
+                        ...waiting,
+                      ],
                     ),
                   )
                 : ListView.builder(
@@ -770,8 +790,13 @@ class ConversationsPageState extends State<ConversationsPage>
                       vertical: 8,
                     ),
                     reverse: true,
-                    itemCount: items.length + (chat.before == null ? 0 : 1),
-                    itemBuilder: (context, index) {
+                    itemCount:
+                        waiting.length +
+                        items.length +
+                        (chat.before == null ? 0 : 1),
+                    itemBuilder: (context, place) {
+                      if (place < waiting.length) return waiting[place];
+                      final index = place - waiting.length;
                       if (index == items.length) {
                         return Center(
                           child: TextButton(

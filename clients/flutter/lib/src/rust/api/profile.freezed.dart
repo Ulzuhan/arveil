@@ -1484,6 +1484,266 @@ as String,
 }
 
 /// @nodoc
+mixin _$NoticeView {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NoticeView);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+  return 'NoticeView()';
+}
+
+
+}
+
+/// @nodoc
+class $NoticeViewCopyWith<$Res>  {
+$NoticeViewCopyWith(NoticeView _, $Res Function(NoticeView) __);
+}
+
+
+/// Adds pattern-matching-related methods to [NoticeView].
+extension NoticeViewPatterns on NoticeView {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( NoticeView_DevicesChanged value)?  devicesChanged,TResult Function( NoticeView_OutOfSync value)?  outOfSync,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case NoticeView_DevicesChanged() when devicesChanged != null:
+return devicesChanged(_that);case NoticeView_OutOfSync() when outOfSync != null:
+return outOfSync(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( NoticeView_DevicesChanged value)  devicesChanged,required TResult Function( NoticeView_OutOfSync value)  outOfSync,}){
+final _that = this;
+switch (_that) {
+case NoticeView_DevicesChanged():
+return devicesChanged(_that);case NoticeView_OutOfSync():
+return outOfSync(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( NoticeView_DevicesChanged value)?  devicesChanged,TResult? Function( NoticeView_OutOfSync value)?  outOfSync,}){
+final _that = this;
+switch (_that) {
+case NoticeView_DevicesChanged() when devicesChanged != null:
+return devicesChanged(_that);case NoticeView_OutOfSync() when outOfSync != null:
+return outOfSync(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( int added,  int removed)?  devicesChanged,TResult Function()?  outOfSync,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case NoticeView_DevicesChanged() when devicesChanged != null:
+return devicesChanged(_that.added,_that.removed);case NoticeView_OutOfSync() when outOfSync != null:
+return outOfSync();case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( int added,  int removed)  devicesChanged,required TResult Function()  outOfSync,}) {final _that = this;
+switch (_that) {
+case NoticeView_DevicesChanged():
+return devicesChanged(_that.added,_that.removed);case NoticeView_OutOfSync():
+return outOfSync();}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( int added,  int removed)?  devicesChanged,TResult? Function()?  outOfSync,}) {final _that = this;
+switch (_that) {
+case NoticeView_DevicesChanged() when devicesChanged != null:
+return devicesChanged(_that.added,_that.removed);case NoticeView_OutOfSync() when outOfSync != null:
+return outOfSync();case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class NoticeView_DevicesChanged extends NoticeView {
+  const NoticeView_DevicesChanged({required this.added, required this.removed}): super._();
+  
+
+ final  int added;
+ final  int removed;
+
+/// Create a copy of NoticeView
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$NoticeView_DevicesChangedCopyWith<NoticeView_DevicesChanged> get copyWith => _$NoticeView_DevicesChangedCopyWithImpl<NoticeView_DevicesChanged>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NoticeView_DevicesChanged&&(identical(other.added, added) || other.added == added)&&(identical(other.removed, removed) || other.removed == removed));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,added,removed);
+
+@override
+String toString() {
+  return 'NoticeView.devicesChanged(added: $added, removed: $removed)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $NoticeView_DevicesChangedCopyWith<$Res> implements $NoticeViewCopyWith<$Res> {
+  factory $NoticeView_DevicesChangedCopyWith(NoticeView_DevicesChanged value, $Res Function(NoticeView_DevicesChanged) _then) = _$NoticeView_DevicesChangedCopyWithImpl;
+@useResult
+$Res call({
+ int added, int removed
+});
+
+
+
+
+}
+/// @nodoc
+class _$NoticeView_DevicesChangedCopyWithImpl<$Res>
+    implements $NoticeView_DevicesChangedCopyWith<$Res> {
+  _$NoticeView_DevicesChangedCopyWithImpl(this._self, this._then);
+
+  final NoticeView_DevicesChanged _self;
+  final $Res Function(NoticeView_DevicesChanged) _then;
+
+/// Create a copy of NoticeView
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? added = null,Object? removed = null,}) {
+  return _then(NoticeView_DevicesChanged(
+added: null == added ? _self.added : added // ignore: cast_nullable_to_non_nullable
+as int,removed: null == removed ? _self.removed : removed // ignore: cast_nullable_to_non_nullable
+as int,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class NoticeView_OutOfSync extends NoticeView {
+  const NoticeView_OutOfSync(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NoticeView_OutOfSync);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+  return 'NoticeView.outOfSync()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
 mixin _$ProfileError {
 
 

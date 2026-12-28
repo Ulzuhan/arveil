@@ -72,6 +72,10 @@ class ConversationController extends ChangeNotifier {
   /// When the last sync this controller ran succeeded. Presentation only:
   /// a new screen starts without one.
   DateTime? lastSynced;
+
+  /// Conversations with messages that this device cannot read yet, as the
+  /// last whole sync found them.
+  List<String> waitingIn = [];
   String? notice;
   bool _disposed = false;
   // Null means no lifecycle state has arrived during the initial local read.
@@ -426,6 +430,7 @@ class ConversationController extends ChangeNotifier {
         _syncAgain = more = false;
         try {
           final result = await profile.sync_(bootstrap: bootstrap);
+          MailLog.record(result);
           if (_disposed) return;
           networkError = null;
           more = result.more;
@@ -435,6 +440,7 @@ class ConversationController extends ChangeNotifier {
           } else {
             lastSynced = DateTime.now();
             syncState = SyncState.synced;
+            waitingIn = result.waitingIn;
           }
         } catch (failure) {
           FailureLog.record(failure);

@@ -189,7 +189,7 @@ fn a_roster_applies_the_routes_it_can_read() {
             Default::default(),
         )
         .unwrap();
-    let change = handle_mls(&s, &engine, roster, b"roster").unwrap();
+    let change = handle_mls(&s, &engine, roster, b"roster", &HashSet::new()).unwrap();
     assert!(matches!(
         change,
         StateChange::RosterUpdated { peers: 2, .. }

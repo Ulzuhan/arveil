@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'profile.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `by_activity`, `card_offer_view`, `chat_mutation`, `command_error`, `contact_view`, `decode_hex`, `event_view`, `hex`, `how`, `invitation_error`, `invitation_item`, `invitation_view`, `key_package_view`, `last_event_view`, `notice_view`, `operation_name`, `profile_error`, `progress_view`, `read_card`, `shown`, `view`, `watch_with`
+// These functions are ignored because they are not marked as `pub`: `by_activity`, `card_offer_view`, `chat_mutation`, `command_error`, `contact_view`, `decode_hex`, `event_view`, `hex`, `how`, `invitation_error`, `invitation_item`, `invitation_view`, `key_package_view`, `last_event_view`, `notice_view`, `operation_name`, `profile_error`, `progress_view`, `read_card`, `shown`, `sync_view`, `synced`, `view`, `watch_with`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Whether a profile already lives in this directory. The difference
@@ -913,7 +913,7 @@ class HistoryEventView {
   /// Written by this identity, from this device or another of its own.
   final bool own;
 
-  /// For a device-change notice, what changed; its author is the sender.
+  /// For a notice, what it says about the sender of the event.
   final NoticeView? notice;
 
   const HistoryEventView({
@@ -1256,23 +1256,19 @@ class ManagedDeviceView {
           revocation == other.revocation;
 }
 
-/// A contact's devices changed. Counts only: no device is named.
-class NoticeView {
-  final int added;
-  final int removed;
+@freezed
+sealed class NoticeView with _$NoticeView {
+  const NoticeView._();
 
-  const NoticeView({required this.added, required this.removed});
+  /// Their devices changed. Counts only: no device is named.
+  const factory NoticeView.devicesChanged({
+    required int added,
+    required int removed,
+  }) = NoticeView_DevicesChanged;
 
-  @override
-  int get hashCode => added.hashCode ^ removed.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is NoticeView &&
-          runtimeType == other.runtimeType &&
-          added == other.added &&
-          removed == other.removed;
+  /// Messages of theirs were lost on this device, or of anybody if the
+  /// event has no sender. The new ones may not arrive either.
+  const factory NoticeView.outOfSync() = NoticeView_OutOfSync;
 }
 
 class PairingView {
@@ -1727,10 +1723,31 @@ class SyncView {
   /// It stopped at its limit: more may wait, for another sync to read.
   final bool more;
 
-  const SyncView({required this.processedEnvelopes, required this.more});
+  /// Envelopes of no use, which the relay deletes.
+  final int rejected;
+
+  /// Envelopes that stay at the relay because something is missing to read
+  /// them. Only the last sync, without `more`, counts them.
+  final int waiting;
+
+  /// The conversations of this profile that some of those belong to.
+  final List<String> waitingIn;
+
+  const SyncView({
+    required this.processedEnvelopes,
+    required this.more,
+    required this.rejected,
+    required this.waiting,
+    required this.waitingIn,
+  });
 
   @override
-  int get hashCode => processedEnvelopes.hashCode ^ more.hashCode;
+  int get hashCode =>
+      processedEnvelopes.hashCode ^
+      more.hashCode ^
+      rejected.hashCode ^
+      waiting.hashCode ^
+      waitingIn.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1738,5 +1755,8 @@ class SyncView {
       other is SyncView &&
           runtimeType == other.runtimeType &&
           processedEnvelopes == other.processedEnvelopes &&
-          more == other.more;
+          more == other.more &&
+          rejected == other.rejected &&
+          waiting == other.waiting &&
+          waitingIn == other.waitingIn;
 }

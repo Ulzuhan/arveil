@@ -107,7 +107,7 @@ Proposed initial values for the prototype, configurable and subject to testing:
 | Maximum envelope page | 100 envelopes or 520 KiB, whichever comes first | A page always fits in one frame and always holds at least one envelope if any is waiting |
 | Maximum file | 25 MiB | Limit enforced before and during upload |
 | Blob TTL | 30 days from completed upload | Remote history does not guarantee permanent attachments |
-| Future epoch wait | 1,000 envelopes or 16 MiB per group | Exceeding the limit requires resynchronization |
+| Envelopes waiting for a missing group change | 500 envelopes or 16 MiB per group, 800 envelopes or 64 MiB in all | The oldest of the group that holds the most is refused, and the conversation says that messages were lost ([details](PROTOCOL.md#what-a-client-does-with-each-envelope)) |
 
 The client keeps the files the user wants to archive; the history backup only preserves attachments included explicitly. Exhausting quota returns a visible error and allows retry; a message presented as delivered is never silently discarded.
 

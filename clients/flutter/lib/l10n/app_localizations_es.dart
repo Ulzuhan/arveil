@@ -542,6 +542,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'El servidor no aceptó la sincronización. Tus mensajes siguen guardados en este dispositivo; comprueba los datos del servidor con quien lo administra.';
 
   @override
+  String get chatMessagesWaiting =>
+      'Hay mensajes que todavía no se pueden leer porque falta información de esta conversación. Aparecerán solos cuando llegue.';
+
+  @override
   String get chatMessageTooLong => 'Escribe un mensaje de hasta 32 KiB.';
 
   @override
@@ -1383,6 +1387,15 @@ class AppLocalizationsEs extends AppLocalizations {
   String get noticeSomeone => 'Un contacto';
 
   @override
+  String noticeLost(String who) {
+    return 'Se han perdido mensajes de $who en esta conversación. Si no te llegan los nuevos, empieza otra conversación con esa persona.';
+  }
+
+  @override
+  String get noticeLostGroup =>
+      'Se han perdido mensajes en esta conversación. Si no te llegan los nuevos, empieza otra o pide que la empiecen.';
+
+  @override
   String previewAttachment(String name) {
     return 'Adjunto: $name';
   }
@@ -1952,6 +1965,16 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get diagnosticsPrivacyBody =>
       'No incluye claves, identificadores, rutas, direcciones, invitaciones, nombres ni el contenido de tus conversaciones.';
+
+  @override
+  String diagnosticsDiscarded(int count) {
+    return 'Mensajes descartados desde que se abrió la app: $count';
+  }
+
+  @override
+  String diagnosticsWaiting(int count) {
+    return 'En espera: $count';
+  }
 
   @override
   String get diagnosticsSave => 'Guardar informe';

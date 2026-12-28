@@ -5,7 +5,7 @@ import 'package:arveil/src/rust/api/profile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'conversations_test.dart' show ChatProfile;
-import 'widget_test.dart' show relay;
+import 'widget_test.dart' show relay, synced;
 
 class DevicesProfile extends ChatProfile {
   bool administrator = true;
@@ -60,7 +60,7 @@ class DevicesProfile extends ChatProfile {
   Future<SyncView> sync_({required String bootstrap}) async {
     syncs++;
     published = true;
-    return const SyncView(processedEnvelopes: 0, more: false);
+    return synced();
   }
 }
 

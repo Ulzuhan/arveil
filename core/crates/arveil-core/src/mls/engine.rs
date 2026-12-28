@@ -13,11 +13,27 @@ use mls_rs::{
 };
 use mls_rs_core::crypto::SignatureSecretKey;
 use mls_rs_core::error::IntoAnyError;
+use mls_rs_core::group::GroupStateStorage;
 use mls_rs_crypto_rustcrypto::RustCryptoProvider;
 
 use super::policy::{GROUP_POLICY_EXTENSION_TYPE, GroupPolicy, PolicyRules};
 use super::store::{SqliteGroupStore, SqliteKeyPackageStore, SqlitePskStore};
 use crate::storage::SharedConn;
+
+/// Every conversation identifier has this length, in bytes: the one that
+/// mls-rs gives to the groups this client creates.
+pub const GROUP_ID_LEN: usize = 32;
+
+/// Why an invitation did not become a group. Nothing was stored.
+#[derive(Debug, thiserror::Error)]
+pub enum JoinError {
+    #[error(transparent)]
+    Mls(#[from] MlsError),
+    #[error("a conversation identifier has {GROUP_ID_LEN} bytes, not {0}")]
+    GroupIdLength(usize),
+    #[error("this device is already in that conversation")]
+    KnownGroup,
+}
 
 /// The mandatory-to-implement suite (RFC 9420 §17.1), the only one Arveil uses.
 pub const CIPHERSUITE: CipherSuite = CipherSuite::CURVE25519_AES128;
@@ -65,16 +81,18 @@ impl MlsIdentity {
 /// One mls-rs client over the shared connection.
 pub struct Engine<C: MlsConfig> {
     client: Client<C>,
+    groups: SqliteGroupStore,
 }
 
 /// Build the engine. Returned as `impl MlsConfig` because the mls-rs config
 /// type is a long builder chain; callers never name it.
 pub fn open(conn: SharedConn, identity: MlsIdentity) -> Engine<impl MlsConfig> {
+    let groups = SqliteGroupStore::new(conn.clone());
     let client = Client::builder()
         .identity_provider(BasicIdentityProvider)
         .crypto_provider(RustCryptoProvider::default())
         .mls_rules(PolicyRules::new(conn.clone()))
-        .group_state_storage(SqliteGroupStore::new(conn.clone()))
+        .group_state_storage(groups.clone())
         .key_package_repo(SqliteKeyPackageStore::new(conn.clone()))
         .psk_store(SqlitePskStore::new(conn))
         // Leaves advertise support for the policy extension so members can be
@@ -82,7 +100,7 @@ pub fn open(conn: SharedConn, identity: MlsIdentity) -> Engine<impl MlsConfig> {
         .extension_type(GROUP_POLICY_EXTENSION_TYPE)
         .signing_identity(identity.signing_identity, identity.secret, CIPHERSUITE)
         .build();
-    Engine { client }
+    Engine { client, groups }
 }
 
 impl<C: MlsConfig> Engine<C> {
@@ -107,6 +125,20 @@ impl<C: MlsConfig> Engine<C> {
             .build()
     }
 
+    /// A group whose identifier the caller chooses.
+    #[cfg(any(test, feature = "tamper"))]
+    pub fn create_group_named(&self, group_id: Vec<u8>) -> Result<Group<C>, MlsError> {
+        let mut extensions = ExtensionList::new();
+        extensions
+            .set_from(GroupPolicy::lowest_active_leaf(0))
+            .map_err(|e| MlsError::ExtensionError(e.into_any_error()))?;
+        self.client
+            .group_builder()?
+            .with_group_id(group_id)
+            .with_group_context_extensions(extensions)
+            .build()
+    }
+
     /// Create a group *without* the policy extension. Only for tests that
     /// prove the rules fail closed.
     #[cfg(test)]
@@ -116,8 +148,22 @@ impl<C: MlsConfig> Engine<C> {
 
     /// Join from a Welcome. The ratchet tree must be in the Welcome
     /// (mls-rs includes it by default) since the relay never serves trees.
-    pub fn join(&self, welcome: &MlsMessage) -> Result<Group<C>, MlsError> {
+    ///
+    /// The identifier of the group travels encrypted, so only now can it be
+    /// checked: it must have the usual length and be new to this device.
+    pub fn join(&self, welcome: &MlsMessage) -> Result<Group<C>, JoinError> {
         let (group, _info) = self.client.join_group(None, welcome, None)?;
+        let id = group.group_id();
+        if id.len() != GROUP_ID_LEN {
+            return Err(JoinError::GroupIdLength(id.len()));
+        }
+        let known = self
+            .groups
+            .state(id)
+            .map_err(|e| MlsError::GroupStorageError(e.into_any_error()))?;
+        if known.is_some() {
+            return Err(JoinError::KnownGroup);
+        }
         Ok(group)
     }
 

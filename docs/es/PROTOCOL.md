@@ -132,7 +132,7 @@ La política y la identidad del coordinador deben quedar ligadas al estado auten
 
 El perfil de prototipo permite un coordinador único por grupo para serializar commits; todavía debe validarse su idoneidad para V1. El resto envía propuestas/solicitudes autenticadas. Las operaciones de actualización propias se tramitan mediante las operaciones MLS apropiadas y el coordinador; no se acepta que cualquier miembro produzca commits arbitrarios.
 
-**Regla de committer implementada (M2.4).** El coordinador fijo se sustituye por un sucesor determinista, que resuelve la [revisión v0.3 §3.1](REVIEW-v0.3.md#31-coordinador-único-de-commits). La extensión `GroupPolicy` del GroupContext (tipo `0xF000`, versión 2) guarda la hoja del creador a título informativo; la regla que aplica cada miembro es que el committer autorizado es la **hoja más baja que no se sabe revocada**. Un dispositivo solo puede desplazar a las hojas por debajo de la suya retirándolas en el mismo commit, y solo cuando cada una fue revocada por un manifiesto que ese miembro verificó bajo la raíz de esa identidad. La pregunta es sobre el miembro de ese grupo: no cuenta lo que otra conversación diga del mismo identificador de dispositivo con otra identidad. No hay elección ni secuenciación en el relay: perder al creador del grupo ya no obliga a recrearlo. Un miembro que aún no ha visto el manifiesto revocador rechaza el commit del sucesor y lo reintenta tras su siguiente refresco de manifiestos, en vez de fiarse de lo que el propio commit afirme.
+**Regla de committer implementada (M2.4).** El coordinador fijo se sustituye por un sucesor determinista, que resuelve la [revisión v0.3 §3.1](REVIEW-v0.3.md#31-coordinador-único-de-commits). La extensión `GroupPolicy` del GroupContext (tipo `0xF000`, versión 2) guarda la hoja del creador a título informativo; la regla que aplica cada miembro es que el committer autorizado es la **hoja más baja que no se sabe revocada**. Un dispositivo solo puede desplazar a las hojas por debajo de la suya retirándolas en el mismo commit, y solo cuando cada una fue revocada por un manifiesto que ese miembro verificó bajo la raíz de esa identidad. La pregunta es sobre el miembro de ese grupo: no cuenta lo que otra conversación diga del mismo identificador de dispositivo con otra identidad. No hay elección ni secuenciación en el relay: perder al creador del grupo ya no obliga a recrearlo. Un miembro que aún no ha visto el manifiesto revocador no aplica el commit del sucesor, que [espera en el relay](#qué-hace-un-cliente-con-cada-sobre) hasta que ese miembro tenga el manifiesto, en vez de fiarse de lo que el propio commit afirme.
 
 **Preparación y aceptación:** generar un Commit no equivale a aceptarlo ni autoriza enviar su Welcome. Persistir el candidato pendiente, seleccionar el commit canónico por epoch y fusionar después; liberar Welcome solo cuando la aceptación esté establecida. Esto es distinto del avance del ratchet al cifrar mensajes de aplicación. [RFC 9420, sección 14](https://www.rfc-editor.org/rfc/rfc9420#section-14).
 
@@ -140,7 +140,7 @@ En nuestro prototipo, el coordinador conserva una selección durable e irrevocab
 
 Se conserva un registro local acotado de commits y checkpoints autenticados para dispositivos offline. El servidor no los identifica como control de grupo. Las aplicaciones se ordenan por estado de MLS y secuencia local de recepción; no se ofrece un orden total global de mensajes ni resolución de estado tipo Matrix.
 
-Un commit repetido válido se deduplica. Un mensaje de epoch futuro se mantiene pendiente de forma acotada hasta obtener los commits faltantes. Si faltan definitivamente, se requiere reingreso con claves nuevas; jamás saltar epochs inventando estado. Los mensajes de epochs antiguos solo se aceptan dentro de la ventana explícita de secretos retenidos y según la política de revocación.
+Un commit repetido válido se deduplica. Un mensaje de epoch futuro espera en el relay, [dentro de unos límites](#qué-hace-un-cliente-con-cada-sobre), hasta obtener los commits faltantes. Si faltan definitivamente, se requiere reingreso con claves nuevas; jamás saltar epochs inventando estado. Los mensajes de epochs antiguos solo se aceptan dentro de la ventana explícita de secretos retenidos y según la política de revocación.
 
 Dos commits incompatibles para el mismo padre disparan `fork_suspected`: detener envíos, conservar evidencia y verificar con participantes. El coordinador no puede deshacer un commit ya usado para enviar mensajes haciendo rollback local. La pérdida del coordinador deja enviar aplicaciones en un estado válido, pero bloquea cambios de membresía; la recuperación del perfil inicial consiste en crear un grupo nuevo con participantes reverificados y mantener el anterior como archivo. No hay elección automática. Esta limitación debe ser visible en UI.
 
@@ -174,9 +174,46 @@ La semántica de transporte es **al menos una vez**. El resultado visible debe s
 
 - Un retry de `(mailbox_id, delivery_id)` con los mismos bytes devuelve la aceptación existente; con cuerpo distinto da conflicto.
 - Los reintentos de red reutilizan el sobre persistido. Si hay que recifrar para un nuevo epoch tras una recuperación explícita, se crea un nuevo evento que referencia al anterior y mantiene visible el posible resultado incierto.
-- El ACK de mailbox solo significa que el receptor asumió custodia durable. Un sobre futuro puede estar persistido pendiente, sin mensaje mostrado. La UI no lo equipara con lectura.
-- El realm envía un frame `mailbox_wakeup` por el canal para anunciar disponibilidad; fetch y cursor durable permiten recuperar avisos perdidos. Un cursor no es una prueba de orden del grupo.
+- El ACK de mailbox solo significa que el receptor asumió custodia durable, o que el sobre no le sirve. La UI no lo equipara con lectura. Un sobre que todavía espera algo no se confirma ni se guarda en el perfil: sigue en el relay hasta que se pueda leer o caduque.
+- El realm envía un frame `mailbox_wakeup` por el canal para anunciar disponibilidad; fetch permite recuperar avisos perdidos. Cada sincronización empieza por el principio de la cola, donde solo está lo que no se confirmó, así que también lee lo que devuelve un relay restaurado desde una copia. El cursor es la posición dentro de una sincronización, no una prueba de orden del grupo.
 - No se reenvía contenido eliminado por el usuario sin una política explícita. TTL y falta de ACK dejan un estado expirado/desconocido, no «entregado».
+
+### Qué hace un cliente con cada sobre
+
+Un sobre se aplica, se rechaza o queda en espera, y ninguna de las tres cosas impide leer el siguiente. Un sobre rechazado se registra y se confirma, así que el relay lo borra. Uno en espera sigue en el relay, y cada sincronización lo intenta de nuevo.
+
+| Sobre | Resultado |
+|---|---|
+| Mensaje, cambio de grupo, invitación, lista de rutas o lista de dispositivos válidos | Se aplica |
+| ID de entrega ya registrado | Se confirma otra vez, sin más efecto |
+| Lista de dispositivos ya sustituida; tipo de evento desconocido; mensaje de una conversación rechazada | Se lee, sin efecto |
+| Sobre que no se abre o que contiene algo que no es un mensaje MLS; contenido ilegible | Se rechaza |
+| Firma o cifrado inválidos; mensaje que MLS no puede procesar; clave ya usada; mensaje de este mismo dispositivo; epoch cuyas claves ya no se conservan | Se rechaza |
+| Invitación cuya clave de un solo uso ya no tiene este dispositivo, a una conversación en la que ya está, o con un identificador que no mide 32 bytes; mensaje de una conversación desconocida con un identificador así | Se rechaza; la conversación que ya tiene no cambia |
+| Lista de dispositivos con el número de otra, que no sigue a la última o que no firmó su identidad | Se rechaza |
+| Mensaje que se salta más de 1.024 mensajes del mismo dispositivo | Se rechaza, y la conversación dice una vez por epoch que se han perdido mensajes |
+| Cambio de grupo que la [política del grupo](#cambios-orden-y-particiones) no permite, incluido el que se salta a este mismo dispositivo | Se rechaza si en esta sincronización el relay respondió con la lista de dispositivos de todas las personas de la conversación; si no, espera, porque puede faltar una revocación |
+| Cambio de grupo de un dispositivo que tiene por debajo la hoja de otro dispositivo que no se sabe revocado | Espera la lista de dispositivos que revoca a ese otro |
+| Mensaje de un epoch posterior | Espera los cambios de grupo anteriores |
+| Mensaje de una conversación desconocida | Espera su invitación |
+| Lista de dispositivos de una identidad desconocida | Espera la ruta de uno de sus dispositivos |
+| Cualquiera, si este dispositivo no puede leer o escribir en su propio almacén | La sincronización termina con ese error y el sobre no se confirma |
+
+Cuando se aplica algo que un sobre estaba esperando, ese sobre entra en el acto, antes que el siguiente de la cola y empezando por el más antiguo, para que el historial conserve el orden de la cola.
+
+Quien conoce una ruta puede enviarle sobres inservibles, así que rechazarlos no avisa a nadie: la aplicación solo los cuenta. Lo que espera tiene estos límites:
+
+| Ámbito | Límite |
+|---|---|
+| Cada conversación del perfil | 500 sobres o 16 MiB |
+| De ellos, los que esperan una ruta o una lista de dispositivos, que cada sincronización vuelve a abrir | 64 sobres |
+| Cada conversación desconocida | 64 sobres |
+| Todas las conversaciones desconocidas juntas | 128 sobres |
+| Todo el buzón | 800 sobres o 64 MiB |
+
+Al superar un límite se rechaza el sobre más antiguo de la conversación que más ocupa en ese ámbito, para que ninguna pierda sobres por culpa de otra que ocupa más. Los 64 cambios de grupo más antiguos de cada conversación del perfil se rechazan solo cuando esa conversación no tiene otra cosa en espera, porque sin uno de ellos este dispositivo no puede seguir en el grupo. Si el sobre rechazado es de una conversación del perfil, la conversación dice que se han perdido mensajes.
+
+El aviso de mensajes perdidos solo nombra a quien los escribió si el mensaje es del epoch actual y se sabe que todos los demás dispositivos de la conversación son de una misma persona.
 
 ### Catálogo de frames del canal
 

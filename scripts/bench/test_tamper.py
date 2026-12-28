@@ -2,7 +2,7 @@
 the `tamper` feature; see core/crates/arveil-app/src/tamper.rs."""
 import unittest
 
-from rig import RigScenario
+from rig import RELAY, RigScenario
 
 
 class TamperTest(RigScenario):
@@ -75,6 +75,43 @@ class TamperTest(RigScenario):
         self.expect(output.messages == ["yours"] and bob.waiting == 0, output.shown)
         self.expect(bob.history == ["once", "mine", "yours"], "something is missing in the history")
 
+    def test_an_unreadable_envelope_does_not_stop_the_rest(self):
+        alice, bob = self.rig.enroll("alice", "bob")
+        eve = self.rig.enroll("eve", cli=self.rig.tampering_cli)
+        alice.start(bob)
+        eve.start(bob)
+        bob.sync()
+        for size in (0, 200):
+            eve.send("x", env={"ARVEIL_TAMPER": f"unreadable={size}"})
+        alice.send("from alice")
+        output = bob.sync()
+        self.expect(output.messages == ["from alice"] and bob.waiting == 0, output.shown)
+
+    def test_an_invitation_with_the_id_of_a_conversation_does_not_replace_it(self):
+        alice, bob = self.rig.enroll("alice", "bob")
+        eve = self.rig.enroll("eve", cli=self.rig.tampering_cli)
+        group = alice.start(bob)
+        bob.sync()
+        self.start(eve, bob, group=group)
+        output = bob.sync()
+        self.expect(bob.waiting == 0, output.shown)
+        paused = self.paused(alice, bob, group=group)
+        self.expect(not paused, paused)
+
+    def test_an_invitation_with_an_id_of_another_length_leaves_no_conversation(self):
+        bob = self.rig.enroll("bob")
+        eve = self.rig.enroll("eve", cli=self.rig.tampering_cli)
+        for size in (0, 1, 33):
+            self.start(eve, bob, group="ab" * size)
+        output = bob.sync()
+        listed = bob.run("chat", "list")
+        self.expect("none yet" in listed.text and bob.waiting == 0, output.shown + listed.shown)
+
+    def start(self, person, other, group):
+        """Like `Profile.start`, with an id for the conversation, which the
+        list of conversations may not be able to show."""
+        person.run("chat", "start", RELAY, other.route, env={"ARVEIL_TAMPER": f"group={group}"})
+
     def test_the_real_client_ignores_the_variable(self):
         alice, bob = self.pair()
         self.assertEqual(bob.sync().messages, ["once"])
@@ -84,7 +121,7 @@ class TamperTest(RigScenario):
 
     def test_a_request_that_is_not_understood_is_an_error(self):
         alice, _ = self.pair(self.rig.tampering_cli)
-        for value in ("repeat", "repeat=all", "delivery=id", "nothing we know"):
+        for value in ("repeat", "repeat=all", "delivery=id", "unreadable=some", "group=id", "nothing we know"):
             answer = alice.sync(ok=None, env={"ARVEIL_TAMPER": value})
             self.expect(not answer.ok and "is not an operation" in answer.text, answer.shown)
 

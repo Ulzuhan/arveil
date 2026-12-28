@@ -75,6 +75,12 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
                       tone: BannerTone.info,
                     ),
                     const SizedBox(height: 16),
+                    Text(
+                      '${l10n.diagnosticsDiscarded(MailLog.discarded)}\n'
+                      '${l10n.diagnosticsWaiting(MailLog.waiting)}',
+                      key: const Key('diagnostics-mail'),
+                    ),
+                    const SizedBox(height: 16),
                     if (report == null)
                       const Center(child: CircularProgressIndicator())
                     else ...[

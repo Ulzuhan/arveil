@@ -6,11 +6,12 @@ import 'package:arveil/main.dart';
 import 'package:arveil/src/conversation_controller.dart';
 import 'package:arveil/src/conversations_page.dart';
 import 'package:arveil/src/design/design.dart';
+import 'package:arveil/src/diagnostics.dart' show MailLog;
 import 'package:arveil/src/profile_session.dart';
 import 'package:arveil/src/rust/api/profile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'widget_test.dart' show FakeProfile, relay;
+import 'widget_test.dart' show FakeProfile, relay, synced;
 
 HistoryEventView event(int n, {String? text}) => HistoryEventView(
   cursor: n,
@@ -39,6 +40,7 @@ class ChatProfile extends FakeProfile {
   Completer<List<ConversationView>>? initialRows;
   bool offline = false, failSave = false, partialCreate = false;
   CommandError? syncFailure, actionFailure;
+  SyncView syncResult = synced();
   int sends = 0, syncs = 0, creates = 0;
 
   /// The numbers the last creation was given, one per route.
@@ -50,9 +52,10 @@ class ChatProfile extends FakeProfile {
 
   /// Someone who is not a contact asks to talk (ADR-012 §4).
   bool asking = false;
+  String askingId = 'cafe';
   final answers = <(String, bool)>[];
   ConversationView get request => ConversationView(
-    groupId: 'cafe',
+    groupId: askingId,
     creator: false,
     peerDevices: 1,
     peers: const [],
@@ -133,7 +136,7 @@ class ChatProfile extends FakeProfile {
       );
     }
     if (syncFailure case final failure?) throw failure;
-    return const SyncView(processedEnvelopes: 0, more: false);
+    return syncResult;
   }
 
   @override
@@ -284,9 +287,7 @@ void main() {
       expect(chat.events.single.eventId, 'event-1');
       expect(await chat.send('persisted while offline'), isTrue);
       expect(profile.sends, 1);
-      profile.network!.complete(
-        const SyncView(processedEnvelopes: 0, more: false),
-      );
+      profile.network!.complete(synced());
       await sync;
       await joined;
       expect(joinedFinished, isTrue);
@@ -306,20 +307,45 @@ void main() {
       final first = profile.network!;
       profile.network = Completer<SyncView>();
       chat.addListener(() => seen.add((chat.syncState, chat.lastSynced)));
-      first.complete(const SyncView(processedEnvelopes: 500, more: true));
+      first.complete(synced(read: 500, more: true));
       await pumpEventQueue();
       expect(profile.syncs, 2);
       expect(seen, isNotEmpty);
       expect(seen.toSet(), {(SyncState.syncing, null)});
-      profile.network!.complete(
-        const SyncView(processedEnvelopes: 1, more: false),
-      );
+      profile.network!.complete(synced(read: 1));
       await sync;
       expect(profile.syncs, 2);
       expect(chat.syncState, SyncState.synced);
       expect(chat.lastSynced, isNotNull);
     },
   );
+  test('only a whole sync says which conversations wait', () async {
+    final profile = ChatProfile()..network = Completer<SyncView>();
+    final chat = ConversationController(profile, relay);
+    addTearDown(chat.dispose);
+    MailLog.clear();
+    await chat.start(automatic: false);
+    Future<void> answer(SyncView result) async {
+      final sync = profile.network!;
+      profile.network = Completer<SyncView>();
+      sync.complete(result);
+      await pumpEventQueue();
+    }
+
+    unawaited(chat.sync());
+    await answer(synced(read: 498, rejected: 2, more: true));
+    await answer(synced(rejected: 1, waiting: 3, waitingIn: ['group-a']));
+    expect(chat.waitingIn, ['group-a']);
+    expect((MailLog.discarded, MailLog.waiting), (3, 3));
+    // Nothing is known of what waits until the next one ends.
+    unawaited(chat.sync());
+    await answer(synced(read: 500, more: true));
+    expect(chat.waitingIn, ['group-a']);
+    expect((MailLog.discarded, MailLog.waiting), (3, 3));
+    await answer(synced(read: 1));
+    expect(chat.waitingIn, isEmpty);
+    expect((MailLog.discarded, MailLog.waiting), (3, 0));
+  });
   test('a sync that has begun to read goes on without the focus', () async {
     final profile = ChatProfile()..network = Completer<SyncView>();
     final chat = ConversationController(profile, relay);
@@ -330,12 +356,10 @@ void main() {
     chat.onSnapshot = (_) => chat.setActive(false);
     final first = profile.network!;
     profile.network = Completer<SyncView>();
-    first.complete(const SyncView(processedEnvelopes: 500, more: true));
+    first.complete(synced(read: 500, more: true));
     await pumpEventQueue();
     expect((profile.syncs, chat.syncState), (2, SyncState.syncing));
-    profile.network!.complete(
-      const SyncView(processedEnvelopes: 1, more: false),
-    );
+    profile.network!.complete(synced(read: 1));
     await pumpEventQueue();
     expect(profile.syncs, 2);
     expect((chat.syncing, chat.syncState), (false, SyncState.synced));
@@ -356,13 +380,11 @@ void main() {
     expect((profile.syncs, chat.syncState), (2, SyncState.offline));
     final second = profile.network!;
     profile.network = Completer<SyncView>();
-    second.complete(const SyncView(processedEnvelopes: 500, more: true));
+    second.complete(synced(read: 500, more: true));
     await pumpEventQueue();
     expect((profile.syncs, chat.syncState), (3, SyncState.syncing));
     expect(chat.networkError, isNull);
-    profile.network!.complete(
-      const SyncView(processedEnvelopes: 1, more: false),
-    );
+    profile.network!.complete(synced(read: 1));
     await sync;
     expect(chat.syncState, SyncState.synced);
   });
@@ -674,18 +696,31 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('a request with a short identifier and no name is still shown', (
+  testWidgets('a request without a name is shown whatever its identifier', (
     tester,
   ) async {
-    final profile = ChatProfile()
-      ..asking = true
-      ..asked = const RequestView(card: 'none');
-    await open(tester, profile);
-    await tester.tap(find.byTooltip('Volver a conversaciones'));
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.textContaining('cafe'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
+    for (final (id, shown) in [
+      ('', ''),
+      ('ab', 'ab'),
+      ('cafe', 'cafe'),
+      ('0123456789abcdef' * 4, '01234567'),
+    ]) {
+      final profile = ChatProfile()
+        ..asking = true
+        ..askingId = id
+        ..asked = const RequestView(card: 'none');
+      await open(tester, profile);
+      await tester.tap(find.byTooltip('Volver a conversaciones'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'identifier "$id"');
+      final request = find.byKey(Key('request-$id'));
+      final title = find.descendant(
+        of: request,
+        matching: find.text('Alguien quiere hablar contigo ($shown)'),
+      );
+      expect(title, findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets(
@@ -887,13 +922,46 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  for (final (history, messages) in [
+    ('with messages', [event(1)]),
+    ('still empty', <HistoryEventView>[]),
+  ]) {
+    testWidgets('a conversation $history says that some cannot be read yet', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final profile = ChatProfile()..messages = messages;
+      final chat = await open(tester, profile);
+      final band = find.byKey(const Key('messages-waiting'));
+      expect(band, findsNothing);
+      profile.syncResult = synced(waiting: 1, waitingIn: ['group-a']);
+      await chat.sync();
+      await tester.pumpAndSettle();
+      expect(band, findsOneWidget);
+      final said = find.text(
+        'Hay mensajes que todavía no se pueden leer porque falta información '
+        'de esta conversación. Aparecerán solos cuando llegue.',
+      );
+      expect(tester.getSemantics(said), isSemantics(isLiveRegion: true));
+      semantics.dispose();
+      // It speaks of that conversation, not of the list.
+      await tester.tap(find.byTooltip('Volver a conversaciones'));
+      await tester.pumpAndSettle();
+      expect(band, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   test('device notices say who changed how many devices, never which', () {
     expect(
-      noticeText('Lucía', const NoticeView(added: 1, removed: 0)),
+      noticeText(
+        'Lucía',
+        const NoticeView.devicesChanged(added: 1, removed: 0),
+      ),
       'Lucía ha añadido un dispositivo.',
     );
     expect(
-      noticeText(null, const NoticeView(added: 2, removed: 1)),
+      noticeText(null, const NoticeView.devicesChanged(added: 2, removed: 1)),
       'Un contacto ha añadido 2 dispositivos y ha retirado un dispositivo.',
     );
   });
@@ -910,7 +978,7 @@ void main() {
       createdAt: 1790000000,
       senderLabel: 'Lucía',
       own: false,
-      notice: const NoticeView(added: 1, removed: 0),
+      notice: const NoticeView.devicesChanged(added: 1, removed: 0),
     );
     await tester.pumpWidget(
       MaterialApp(
@@ -1014,9 +1082,7 @@ void main() {
       expect(chat.syncState, SyncState.syncing);
       expect(find.text('No se pudo guardar'), findsOneWidget);
       expect(find.text('Sin conexión'), findsNothing);
-      profile.network!.complete(
-        const SyncView(processedEnvelopes: 0, more: false),
-      );
+      profile.network!.complete(synced());
       profile.network = null;
       await retry;
     }

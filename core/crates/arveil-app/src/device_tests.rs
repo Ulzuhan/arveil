@@ -5,6 +5,9 @@ use arveil_core::identity::{ManifestState, issue_manifest, manifest_identity_unv
 use futures_util::SinkExt;
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "mailbox_tests.rs"]
+mod mailbox_tests;
+
 #[derive(Default)]
 struct Probe {
     manifests: Mutex<Vec<Vec<u8>>>,
@@ -24,6 +27,8 @@ struct Probe {
     acks: Mutex<Vec<usize>>,
     /// How many fetches came before each envelope sent.
     fetches_before_put: Mutex<Vec<usize>>,
+    /// Whose device list it does not manage to give.
+    no_list_of: Mutex<Vec<u8>>,
 }
 
 impl Probe {
@@ -199,6 +204,14 @@ async fn serve(
                     effective_expiry: onboarding::now() + 600,
                 }
             }
+            Payload::ManifestGet { identity_id }
+                if identity_id == *probe.no_list_of.lock().unwrap() =>
+            {
+                Payload::Error {
+                    code: 500,
+                    message: "try later".into(),
+                }
+            }
             Payload::ManifestGet { identity_id } => Payload::ManifestLatest {
                 manifest: probe.manifest_of(&identity_id),
             },
@@ -249,6 +262,19 @@ async fn serve(
             }
         }
     }
+}
+
+/// Encrypt an event of a conversation as one of its devices.
+fn writes(who: &Client, group: &[u8], kind: &str, body: &[u8]) -> Vec<u8> {
+    let device = who.device().unwrap().unwrap();
+    let engine = who.mls_engine(device.mls_identity());
+    let mut group = engine.load_group(group).unwrap();
+    let event = encode_event(kind, body).unwrap();
+    let message = group
+        .encrypt_application_message(&event, Default::default())
+        .unwrap();
+    group.write_to_storage().unwrap();
+    message.to_bytes().unwrap()
 }
 
 struct Fixture {
@@ -368,21 +394,19 @@ impl Fixture {
     }
     /// The same, with a delivery id that the contact chooses.
     fn contact_sends_as(&self, relay: &Relay, delivery_id: Vec<u8>, kind: &str, body: &[u8]) {
-        let device = self.contact.device().unwrap().unwrap();
-        let engine = self.contact.mls_engine(device.mls_identity());
-        let mut group = engine.load_group(&self.group).unwrap();
-        let event = encode_event(kind, body).unwrap();
-        let message = group
-            .encrypt_application_message(&event, Default::default())
-            .unwrap();
-        group.write_to_storage().unwrap();
+        let message = writes(&self.contact, &self.group, kind, body);
+        self.deliver_as(relay, delivery_id, &message);
+    }
+    /// Leave an MLS message, or what passes for one, in the mailbox of this
+    /// profile.
+    fn deliver_as(&self, relay: &Relay, delivery_id: Vec<u8>, message: &[u8]) {
         let me = open_client(&self.config).unwrap();
         let mailbox = me.mailbox_own().unwrap().unwrap().mailbox_id;
         let sealed = envelope::seal(
             &me.device().unwrap().unwrap().keys.envelope_hpke.public,
             &EnvelopeContext::new(&[7; 32], &mailbox, &delivery_id),
             KIND_MLS,
-            &message.to_bytes().unwrap(),
+            message,
         )
         .unwrap();
         relay.probe.enqueue(&mailbox, delivery_id, sealed);
@@ -681,7 +705,7 @@ fn an_older_list_of_ones_own_devices_changes_nothing_and_stops_nothing() {
 }
 
 #[test]
-fn a_list_that_is_wrong_and_not_older_is_not_taken_as_read() {
+fn a_list_that_is_wrong_and_not_older_is_refused() {
     let relay = Relay::new();
     let f = Fixture::new(&relay);
     let me = open_client(&f.config).unwrap();
@@ -708,11 +732,10 @@ fn a_list_that_is_wrong_and_not_older_is_not_taken_as_read() {
     ] {
         f.contact_sends(&relay, "manifest", &list);
         let result = f.app.sync(&relay.bootstrap()).unwrap();
-        let waits = |change: &StateChange| matches!(change, StateChange::DeliveryDeferred { reason: why, .. } if why.contains(reason));
-        assert!(result.changes.iter().any(waits), "{:?}", result.changes);
+        let refused = |change: &StateChange| matches!(change, StateChange::DeliveryRejected { reason: why, .. } if why.contains(reason));
+        assert!(result.changes.iter().any(refused), "{:?}", result.changes);
         assert_eq!(me.peer_manifest_state(&identity).unwrap().unwrap(), state);
-        let waiting = relay.probe.queues.lock().unwrap().remove(&vec![3; 16]);
-        assert_eq!(waiting.map(|queue| queue.len()), Some(1));
+        assert!(relay.probe.queues.lock().unwrap()[&vec![3; 16]].is_empty());
     }
 }
 
