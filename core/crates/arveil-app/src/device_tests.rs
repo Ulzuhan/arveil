@@ -1,6 +1,7 @@
 use super::*;
-use arveil_core::channel::codec::Frame;
+use arveil_core::channel::codec::{EnvelopeItem, Frame};
 use arveil_core::channel::{Channel, Responder, StaticKeypair};
+use arveil_core::identity::{ManifestState, issue_manifest, manifest_identity_unverified};
 use futures_util::SinkExt;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -10,6 +11,46 @@ struct Probe {
     lose_manifest_ack: AtomicBool,
     lose_envelope_ack: AtomicBool,
     envelopes: Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
+    /// What waits in each mailbox.
+    queues: Mutex<HashMap<Vec<u8>, Vec<EnvelopeItem>>>,
+    last_seq: AtomicU64,
+}
+
+impl Probe {
+    /// The last list published by an identity, empty if there is none.
+    fn manifest_of(&self, identity: &[u8]) -> Vec<u8> {
+        let manifests = self.manifests.lock().unwrap();
+        let last = manifests
+            .iter()
+            .rfind(|signed| manifest_identity_unverified(signed).as_deref() == Some(identity));
+        last.cloned().unwrap_or_default()
+    }
+
+    fn enqueue(&self, mailbox: &[u8], delivery_id: Vec<u8>, sealed: envelope::Sealed) {
+        let mut queues = self.queues.lock().unwrap();
+        let queue = queues.entry(mailbox.to_vec()).or_default();
+        if queue.iter().all(|item| item.delivery_id != delivery_id) {
+            queue.push(EnvelopeItem {
+                seq: self.last_seq.fetch_add(1, Ordering::SeqCst) + 1,
+                delivery_id,
+                hpke_enc: sealed.enc,
+                ciphertext: sealed.ciphertext,
+            });
+        }
+    }
+
+    fn page(&self, mailbox: &[u8], cursor: u64, limit: u16) -> Vec<EnvelopeItem> {
+        let queues = self.queues.lock().unwrap();
+        let queue = queues.get(mailbox).into_iter().flatten();
+        let after = queue.filter(|item| item.seq > cursor);
+        after.take(limit.into()).cloned().collect()
+    }
+
+    fn acknowledge(&self, mailbox: &[u8], delivery_ids: &[serde_bytes::ByteBuf]) {
+        if let Some(queue) = self.queues.lock().unwrap().get_mut(mailbox) {
+            queue.retain(|item| delivery_ids.iter().all(|id| **id != item.delivery_id));
+        }
+    }
 }
 
 struct Relay {
@@ -122,7 +163,9 @@ async fn serve(
                 Payload::Ack
             }
             Payload::EnvelopePut {
+                mailbox_id,
                 delivery_id,
+                hpke_enc,
                 ciphertext,
                 ..
             } => {
@@ -130,7 +173,12 @@ async fn serve(
                     .envelopes
                     .lock()
                     .unwrap()
-                    .push((delivery_id, ciphertext));
+                    .push((delivery_id.clone(), ciphertext.clone()));
+                let sealed = envelope::Sealed {
+                    enc: hpke_enc,
+                    ciphertext,
+                };
+                probe.enqueue(&mailbox_id, delivery_id, sealed);
                 if probe.lose_envelope_ack.swap(false, Ordering::SeqCst) {
                     return;
                 }
@@ -138,20 +186,30 @@ async fn serve(
                     effective_expiry: onboarding::now() + 600,
                 }
             }
-            Payload::ManifestGet { .. } => Payload::ManifestLatest {
-                manifest: probe
-                    .manifests
-                    .lock()
-                    .unwrap()
-                    .last()
-                    .cloned()
-                    .unwrap_or_default(),
+            Payload::ManifestGet { identity_id } => Payload::ManifestLatest {
+                manifest: probe.manifest_of(&identity_id),
             },
             Payload::KeyPackagesStatus => Payload::KeyPackagesAvailable { count: 100 },
-            Payload::EnvelopeFetch { .. } => Payload::Envelopes {
-                items: vec![],
-                next_cursor: 0,
-            },
+            Payload::EnvelopeFetch {
+                mailbox_id,
+                cursor,
+                limit,
+                ..
+            } => {
+                let items = probe.page(&mailbox_id, cursor, limit);
+                Payload::Envelopes {
+                    next_cursor: items.last().map_or(cursor, |item| item.seq),
+                    items,
+                }
+            }
+            Payload::EnvelopeAck {
+                mailbox_id,
+                delivery_ids,
+                ..
+            } => {
+                probe.acknowledge(&mailbox_id, &delivery_ids);
+                Payload::Ack
+            }
             other => panic!("unexpected test payload: {other:?}"),
         };
         for bytes in channel
@@ -174,6 +232,8 @@ struct Fixture {
     target: Vec<u8>,
     group: Vec<u8>,
     linked: Client,
+    /// Somebody else, with one device in the same conversation.
+    contact: Client,
 }
 
 impl Fixture {
@@ -224,16 +284,20 @@ impl Fixture {
         let target_engine = linked.mls_engine(linked.device().unwrap().unwrap().mls_identity());
         let other_engine = other.mls_engine(other_device.mls_identity());
         let mut group = engine.create_group().unwrap();
-        group
+        let invitation = group
             .commit_builder()
             .add_member(target_engine.key_package().unwrap())
             .unwrap()
             .add_member(other_engine.key_package().unwrap())
             .unwrap()
             .build()
-            .unwrap();
+            .unwrap()
+            .welcome_messages
+            .remove(0);
         group.apply_pending_commit().unwrap();
         group.write_to_storage().unwrap();
+        let mut joined = other_engine.join(&invitation).unwrap();
+        joined.write_to_storage().unwrap();
         let target_id = target.keys.device_id.to_vec();
         client
             .conversation_save(&Conversation {
@@ -269,7 +333,37 @@ impl Fixture {
             target: target_id,
             group: group.group_id().to_vec(),
             linked,
+            contact: other,
         }
+    }
+    /// The contact sends an event of the conversation, which waits at the
+    /// relay for the next sync.
+    fn contact_sends(&self, relay: &Relay, kind: &str, body: &[u8]) {
+        let device = self.contact.device().unwrap().unwrap();
+        let engine = self.contact.mls_engine(device.mls_identity());
+        let mut group = engine.load_group(&self.group).unwrap();
+        let event = encode_event(kind, body).unwrap();
+        let message = group
+            .encrypt_application_message(&event, Default::default())
+            .unwrap();
+        group.write_to_storage().unwrap();
+        let me = open_client(&self.config).unwrap();
+        let mailbox = me.mailbox_own().unwrap().unwrap().mailbox_id;
+        let delivery_id = random_delivery_id().unwrap();
+        let sealed = envelope::seal(
+            &me.device().unwrap().unwrap().keys.envelope_hpke.public,
+            &EnvelopeContext::new(&[7; 32], &mailbox, &delivery_id),
+            KIND_MLS,
+            &message.to_bytes().unwrap(),
+        )
+        .unwrap();
+        relay.probe.enqueue(&mailbox, delivery_id, sealed);
+    }
+    /// What this profile keeps of the events of one kind, in order.
+    fn events(&self, kind: &str) -> Vec<Vec<u8>> {
+        let (s, _) = session(&self.config).unwrap();
+        let rows = s.delivery.events_of_kind(kind).unwrap();
+        rows.into_iter().map(|row| row.2).collect()
     }
     fn progress(&self) -> RevocationProgress {
         self.app
@@ -465,4 +559,153 @@ fn who_coordinates_a_conversation_does_not_depend_on_another_one() {
     // In this one, the next device takes over.
     mark_me_in(&f.group);
     assert_eq!(committer_leaf(&s, &group), Some(1));
+}
+
+/// Sync once with an older list and a text in the mailbox, in that order.
+fn sync_after_an_older_list(f: &Fixture, relay: &Relay, older: &[u8]) {
+    f.contact_sends(relay, "manifest", older);
+    f.contact_sends(relay, "text", b"still here");
+    let result = f.app.sync(&relay.bootstrap()).unwrap();
+    assert_eq!(f.events("received"), [b"still here"]);
+    assert!(result.changes.contains(&StateChange::MlsMessageProcessed {
+        group_id: f.group.clone(),
+        description: "manifest 3 already superseded".into(),
+    }));
+    assert!(
+        relay.probe.page(&[3; 16], 0, 50).is_empty(),
+        "an envelope already read waits at the relay"
+    );
+}
+
+#[test]
+fn an_older_list_of_a_contact_changes_nothing_and_stops_nothing() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let identity = f.contact.identity_id().unwrap().unwrap();
+    let new_device = || Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+    let authorize = |device: &Client| {
+        let keys = device.device_pending_new().unwrap().keys;
+        let (credential, list) = f
+            .contact
+            .device_authorize(&keys.public(), onboarding::now())
+            .unwrap();
+        (keys.device_id.to_vec(), credential, list)
+    };
+    let (laptop, tablet) = (new_device(), new_device());
+    let (laptop_id, credential, second) = authorize(&laptop);
+    let mut conversation = me.conversations().unwrap().remove(0);
+    let row = conversation.peers.iter().find(|p| p.identity == identity);
+    let row = Peer {
+        device_id: laptop_id.clone(),
+        credential_hash: arveil_core::identity::credential_hash(&credential),
+        ..row.unwrap().clone()
+    };
+    conversation.peers.push(row);
+    me.conversation_save(&conversation).unwrap();
+    me.peer_manifest_accept(&identity, &second).unwrap();
+
+    // The relay already has the fourth list when the third one, where the
+    // laptop is still active, arrives in the conversation.
+    let (_, _, third) = authorize(&tablet);
+    let (fourth, _) = f.contact.device_revoke(&laptop_id).unwrap();
+    relay.probe.manifests.lock().unwrap().push(fourth);
+    sync_after_an_older_list(&f, &relay, &third);
+    assert_eq!(
+        me.peer_manifest_state(&identity).unwrap().unwrap().sequence,
+        4
+    );
+    assert!(me.leaf_revoked(&f.group, &laptop_id).unwrap());
+    let change = DeviceChange {
+        added: 1,
+        removed: 1,
+    };
+    assert_eq!(
+        f.events(arveil_core::delivery::DEVICES_CHANGED),
+        [change.encode()],
+        "only the fourth list is a change"
+    );
+}
+
+#[test]
+fn an_older_list_of_ones_own_devices_changes_nothing_and_stops_nothing() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let tablet = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+    let keys = tablet.device_pending_new().unwrap().keys;
+    let (_, third) = me
+        .device_authorize(&keys.public(), onboarding::now())
+        .unwrap();
+    me.device_revoke(&keys.device_id).unwrap();
+    sync_after_an_older_list(&f, &relay, &third);
+    let devices = f.app.devices().unwrap();
+    assert_eq!(devices.manifest_sequence, 4);
+    let revoked = |id: &[u8]| {
+        devices
+            .devices
+            .iter()
+            .find(|d| d.device_id == id)
+            .map(|d| d.revoked)
+    };
+    assert_eq!(revoked(&keys.device_id), Some(true));
+    assert_eq!(revoked(&f.target), Some(false));
+}
+
+#[test]
+fn a_list_that_is_wrong_and_not_older_is_not_taken_as_read() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let identity = f.contact.identity_id().unwrap().unwrap();
+    let known = f.contact.latest_manifest().unwrap().unwrap();
+    me.peer_manifest_accept(&identity, &known).unwrap();
+    let state = me.peer_manifest_state(&identity).unwrap().unwrap();
+    let issue = |previous: Option<&ManifestState>| {
+        let root = f.contact.root().unwrap().unwrap();
+        issue_manifest(&root, previous, &[vec![1; 32]], &[]).unwrap()
+    };
+    let same_number = issue(None);
+    let does_not_follow = issue(Some(&ManifestState {
+        hash: vec![0; 32],
+        ..state.clone()
+    }));
+    let mut badly_signed = known.clone();
+    *badly_signed.last_mut().unwrap() ^= 1;
+
+    for (list, reason) in [
+        (same_number, "conflicts"),
+        (does_not_follow, "chain broken"),
+        (badly_signed, "signature"),
+    ] {
+        f.contact_sends(&relay, "manifest", &list);
+        let result = f.app.sync(&relay.bootstrap()).unwrap();
+        let waits = |change: &StateChange| matches!(change, StateChange::DeliveryDeferred { reason: why, .. } if why.contains(reason));
+        assert!(result.changes.iter().any(waits), "{:?}", result.changes);
+        assert_eq!(me.peer_manifest_state(&identity).unwrap().unwrap(), state);
+        let waiting = relay.probe.queues.lock().unwrap().remove(&vec![3; 16]);
+        assert_eq!(waiting.map(|queue| queue.len()), Some(1));
+    }
+}
+
+#[test]
+fn an_older_list_offered_by_the_relay_is_reported() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let identity = f.contact.identity_id().unwrap().unwrap();
+    let first = f.contact.latest_manifest().unwrap().unwrap();
+    let laptop = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+    let keys = laptop.device_pending_new().unwrap().keys.public();
+    let (_, second) = f
+        .contact
+        .device_authorize(&keys, onboarding::now())
+        .unwrap();
+    me.peer_manifest_accept(&identity, &second).unwrap();
+    relay.probe.manifests.lock().unwrap().push(first);
+    let result = f.app.sync(&relay.bootstrap()).unwrap();
+    let reported = |change: &StateChange| matches!(change, StateChange::ManifestRejected { identity_id, .. } if *identity_id == identity);
+    assert!(result.changes.iter().any(reported), "{:?}", result.changes);
+    let known = me.peer_manifest_state(&identity).unwrap().unwrap();
+    assert_eq!(known.sequence, 2);
 }

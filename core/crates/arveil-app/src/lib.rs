@@ -70,9 +70,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 
 use arveil_core::attachments::{self, FileDescriptor};
 use arveil_core::channel::codec::Payload;
-use arveil_core::client::{Client, Conversation, OwnMailbox, Peer, StoredDevice, StoredRealm};
+use arveil_core::client::{
+    Client, ClientError, Conversation, OwnMailbox, Peer, StoredDevice, StoredRealm,
+};
 use arveil_core::delivery::{Delivery, EventSender, PagedEvent};
 use arveil_core::envelope::{self, EnvelopeContext, EnvelopeError, KIND_MLS};
+use arveil_core::identity::IdentityError;
 use arveil_core::mls::Engine;
 use arveil_core::storage::{SharedConn, StorageError};
 use futures_util::FutureExt;
@@ -5319,34 +5322,45 @@ fn handle_mls<C: MlsConfig>(
                             // and only if it advances the known sequence.
                             let claimed =
                                 arveil_core::identity::manifest_identity_unverified(&ev.body);
-                            let (body, new) = match claimed {
-                                Some(id) if id != s.identity_id => {
-                                    let (body, new, change) = s
-                                        .client
-                                        .peer_manifest_accept(&id, &ev.body)
-                                        .map_err(domain_error("manifest"))?;
-                                    if new {
-                                        // Inside the receive unit: the
-                                        // notices commit with the manifest.
-                                        let carrier =
-                                            event_sender(s, &group, &gid, app.sender_index)?
-                                                .and_then(|sender| sender.device_id);
-                                        record_device_notices(
-                                            s,
-                                            &id,
-                                            body.manifest_sequence,
-                                            change,
-                                            carrier,
-                                        )
-                                        .map_err(storage_error("notice"))?;
-                                    }
-                                    (body, new)
+                            let accepted = match &claimed {
+                                Some(id) if *id != s.identity_id => {
+                                    s.client.peer_manifest_accept(id, &ev.body)
                                 }
                                 _ => s
                                     .client
                                     .manifest_accept_own(&ev.body)
-                                    .map_err(domain_error("manifest"))?,
+                                    .map(|(body, new)| (body, new, DeviceChange::default())),
                             };
+                            let (body, new, change) = match accepted {
+                                // The right root signed it, and this device
+                                // already knows a newer one, from the relay or
+                                // from another conversation. It is read and
+                                // changes nothing.
+                                Err(ClientError::Identity(IdentityError::ManifestRollback {
+                                    got,
+                                    ..
+                                })) => {
+                                    return Ok(StateChange::MlsMessageProcessed {
+                                        group_id: gid,
+                                        description: format!("manifest {got} already superseded"),
+                                    });
+                                }
+                                accepted => accepted.map_err(domain_error("manifest"))?,
+                            };
+                            if !change.is_empty() {
+                                // Inside the receive unit: the notices commit
+                                // with the manifest.
+                                let carrier = event_sender(s, &group, &gid, app.sender_index)?
+                                    .and_then(|sender| sender.device_id);
+                                record_device_notices(
+                                    s,
+                                    &body.identity_id,
+                                    body.manifest_sequence,
+                                    change,
+                                    carrier,
+                                )
+                                .map_err(storage_error("notice"))?;
+                            }
                             Ok(StateChange::ManifestUpdated {
                                 identity_id: body.identity_id,
                                 sequence: body.manifest_sequence,
