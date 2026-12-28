@@ -562,9 +562,10 @@ Evidencia:
     aviso local `devices-changed` en todas las conversaciones compartidas con
     esa identidad. El aviso se confirma en la misma transacción que el
     manifiesto.
-  - Los avisos llevan recuentos, nunca identificadores de dispositivo. Tienen
-    un identificador estable por conversación y secuencia, nunca cuentan como
-    no leídos y quedan fuera de los archivos de historial.
+  - Los avisos llevan recuentos, nunca identificadores de dispositivo. Cada uno
+    tiene un identificador de evento aleatorio, y aceptar otra vez el mismo
+    manifiesto no registra ninguno. Nunca cuentan como no leídos y quedan fuera
+    de los archivos de historial.
   - La GUI los muestra como una nota centrada. Si el contacto está verificado,
     señala la firma de su identidad verificada; si no, propone comparar el
     número de seguridad. `chat history` en la CLI los imprime en una línea.
@@ -584,8 +585,7 @@ Evidencia:
   confirmación nueva que lo resuelve.
 - Las pruebas del core cubren cambios de dispositivos con manifiestos reales
   de contacto (referencia, manifiesto repetido, dispositivo vinculado y
-  dispositivo revocado), que los avisos nunca cuentan como no leídos y que sus
-  identificadores son estables.
+  dispositivo revocado) y que los avisos nunca cuentan como no leídos.
 - Una prueba de aplicación con un grupo MLS real en proceso cubre un
   manifiesto de referencia sin aviso y un dispositivo vinculado anunciado en
   las dos conversaciones compartidas, sin no leídos y sin duplicado al

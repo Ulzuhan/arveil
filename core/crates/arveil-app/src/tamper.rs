@@ -12,6 +12,8 @@ enum Operation {
     Repeat(u32),
     /// Add a line of one's own to the list of members.
     Roster(String),
+    /// Choose the delivery id of every envelope, in hexadecimal.
+    Delivery(Vec<u8>),
 }
 
 /// A request that is not understood is an error: a scenario must not pass
@@ -23,6 +25,7 @@ fn operation() -> Result<Option<Operation>, CliError> {
     match request.split_once('=') {
         Some(("repeat", count)) => count.parse().map(Operation::Repeat).ok(),
         Some(("roster", line)) => Some(Operation::Roster(line.to_owned())),
+        Some(("delivery", id)) => hex::decode(id).map(Operation::Delivery).ok(),
         _ => None,
     }
     .map(Some)
@@ -44,5 +47,12 @@ pub(super) fn roster_line() -> Result<Option<String>, CliError> {
     Ok(match operation()? {
         Some(Operation::Roster(line)) => Some(line),
         _ => None,
+    })
+}
+
+pub(super) fn delivery_id(random: Vec<u8>) -> Result<Vec<u8>, CliError> {
+    Ok(match operation()? {
+        Some(Operation::Delivery(id)) => id,
+        _ => random,
     })
 }

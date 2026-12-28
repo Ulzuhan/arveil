@@ -23,7 +23,7 @@
 | Blob | Random ID, ciphertext, stored size, state and TTL | Client encrypts; relay retains temporarily |
 | Conversation | Local/app ID, MLS group, title, policy, roster of people/devices | Clients and E2EE messages only |
 | GroupState | MLS ID, epoch, transcript/context, own leaf and active secrets | MLS library in encrypted storage |
-| MessageEvent | Random ID, author device, type, body, references | Client; validated against MLS authentication |
+| MessageEvent | Local ID ([section 5](#5-local-state-and-atomicity)), author device, type, body, references | Client; validated against MLS authentication |
 | RouteBundle | Device ID, relay by signing key, mailbox, capability, outer key, version, signature | Published by the recipient inside an authenticated exchange; no URLs, which come from the `RealmEndpointList` |
 | RecoveryKit | Encrypted private root, minimal recovery metadata | User custody; distinct from the server backup |
 | HistoryArchive | Exported records and optional attachments, version and manifest | Encrypted archive; no active MLS states |
@@ -90,7 +90,7 @@ The encrypted database contains contacts and their verified fingerprints, manife
 
 **Send unit:** subsequent MLS state + local event + produced MLS bytes + persisted delivery attempts. If outer encryption happens afterwards, it starts from those same persisted bytes; the MLS send is never re-executed from a previous snapshot.
 
-**Receive unit:** processed-delivery mark + MLS change + event/receipt + pending work. The transport ACK is emitted after the commit. Events from a future epoch can be persisted as pending before ACK, but not shown as authenticated until they can be validated.
+**Receive unit:** processed-delivery mark + MLS change + event/receipt + pending work. The mark is what detects a repeated delivery. The local event does not take the delivery ID as its own: its ID is the first 16 bytes of SHA-256 over the label `arveil/received-event/v1`, the length of the mailbox ID as a big-endian `u32`, the mailbox ID and the delivery ID. What the device itself records, notices included, has a random ID. Events stored by an earlier version keep the ID they had; if one of them already has the derived ID, the new event takes a random one. The transport ACK is emitted after the commit. Events from a future epoch can be persisted as pending before ACK, but not shown as authenticated until they can be validated.
 
 Do not rely on two databases or two autonomous connections committing "almost at the same time". The feasibility proof must choose a provider with a shared transaction or design and review a durable journal with equivalent recovery.
 

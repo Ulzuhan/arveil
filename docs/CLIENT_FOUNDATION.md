@@ -521,9 +521,9 @@ Evidence:
     records a local `devices-changed` notice in every conversation shared
     with that identity. The notice commits in the same transaction as the
     manifest.
-  - Notices carry counts, never device identifiers. They have one stable
-    identifier per conversation and manifest sequence, never count as unread
-    and are left out of history archives.
+  - Notices carry counts, never device identifiers. Each one has a random
+    event identifier, and accepting the same manifest again records none.
+    They never count as unread and are left out of history archives.
   - The GUI shows a centred note. It points to the verified identity's
     signature when the contact is verified, and suggests comparing safety
     numbers otherwise. `chat history` in the CLI prints notices on one line.
@@ -541,8 +541,8 @@ Evidence:
   confirmed kits, a device authorization that makes the kit stale, and a new
   confirmation that clears it.
 - Core tests cover device changes from real contact manifests (baseline, a
-  repeated manifest, a linked device, a revoked device), notices never
-  counting as unread and stable notice identifiers.
+  repeated manifest, a linked device, a revoked device) and notices never
+  counting as unread.
 - An application test with a real in-process MLS group covers a baseline
   manifest with no notice and a linked device announced in both shared
   conversations, with no unread count and no duplicate on repetition.

@@ -64,6 +64,17 @@ class TamperTest(RigScenario):
         paused = self.paused(alice, bob, group=group)
         self.expect(not paused, paused)
 
+    def test_a_message_is_kept_whatever_the_id_of_its_delivery(self):
+        alice, bob = self.pair(self.rig.tampering_cli)
+        bob.sync()
+        bob.send("mine")
+        [[kept]] = bob.query("SELECT event_id FROM events WHERE kind = 'sent'")
+        alice.send("yours", env={"ARVEIL_TAMPER": f"delivery={kept.hex()}"})
+        self.assertTrue(alice.query("SELECT 1 FROM outbox WHERE delivery_id = ?", kept), "it had another id")
+        output = bob.sync()
+        self.expect(output.messages == ["yours"] and bob.waiting == 0, output.shown)
+        self.expect(bob.history == ["once", "mine", "yours"], "something is missing in the history")
+
     def test_the_real_client_ignores_the_variable(self):
         alice, bob = self.pair()
         self.assertEqual(bob.sync().messages, ["once"])
@@ -73,7 +84,7 @@ class TamperTest(RigScenario):
 
     def test_a_request_that_is_not_understood_is_an_error(self):
         alice, _ = self.pair(self.rig.tampering_cli)
-        for value in ("repeat", "repeat=all", "nothing we know"):
+        for value in ("repeat", "repeat=all", "delivery=id", "nothing we know"):
             answer = alice.sync(ok=None, env={"ARVEIL_TAMPER": value})
             self.expect(not answer.ok and "is not an operation" in answer.text, answer.shown)
 

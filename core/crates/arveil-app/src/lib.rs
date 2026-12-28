@@ -4254,6 +4254,8 @@ fn enqueue_for(
         return Ok(None);
     };
     let delivery_id = random_delivery_id()?;
+    #[cfg(feature = "tamper")]
+    let delivery_id = tamper::delivery_id(delivery_id)?;
     let ctx = EnvelopeContext::new(&s.realm.realm_id, mailbox, &delivery_id);
     let sealed = envelope::seal(hpke, &ctx, KIND_MLS, mls_bytes).map_err(|error| match error {
         EnvelopeError::TooLarge(_) => CliError::Domain(error.to_string()),
@@ -5201,7 +5203,6 @@ fn event_sender<C: MlsConfig>(
 fn record_device_notices(
     s: &Session,
     identity: &[u8],
-    sequence: u64,
     change: arveil_core::client::DeviceChange,
     carrier: Option<Vec<u8>>,
 ) -> Result<(), arveil_core::client::ClientError> {
@@ -5213,9 +5214,11 @@ fn record_device_notices(
         identity_id: Some(identity.to_vec()),
     };
     for group in s.client.groups_with_identity(identity)? {
+        let mut event_id = [0_u8; 16];
+        getrandom::fill(&mut event_id).map_err(|_| IdentityError::Random)?;
         s.delivery.record_event_by(
             &group,
-            &arveil_core::delivery::notice_event_id(identity, sequence, &group),
+            &event_id,
             arveil_core::delivery::DEVICES_CHANGED,
             &change.encode(),
             Some(&sender),
@@ -5232,12 +5235,13 @@ fn own_sender(s: &Session) -> EventSender {
     }
 }
 
-/// Process one decrypted MLS message inside the receive unit.
+/// Process one decrypted MLS message inside the receive unit. `event_id` is
+/// the one of the event it may leave in the history.
 fn handle_mls<C: MlsConfig>(
     s: &Session,
     engine: &Engine<C>,
     msg: MlsMessage,
-    delivery_id: &[u8],
+    event_id: &[u8],
 ) -> Result<StateChange, CliError> {
     match msg.wire_format() {
         WireFormat::Welcome => {
@@ -5352,14 +5356,8 @@ fn handle_mls<C: MlsConfig>(
                                 // with the manifest.
                                 let carrier = event_sender(s, &group, &gid, app.sender_index)?
                                     .and_then(|sender| sender.device_id);
-                                record_device_notices(
-                                    s,
-                                    &body.identity_id,
-                                    body.manifest_sequence,
-                                    change,
-                                    carrier,
-                                )
-                                .map_err(storage_error("notice"))?;
+                                record_device_notices(s, &body.identity_id, change, carrier)
+                                    .map_err(storage_error("notice"))?;
                             }
                             Ok(StateChange::ManifestUpdated {
                                 identity_id: body.identity_id,
@@ -5375,7 +5373,7 @@ fn handle_mls<C: MlsConfig>(
                             s.delivery
                                 .record_event_by(
                                     &gid,
-                                    delivery_id,
+                                    event_id,
                                     "received",
                                     &ev.body,
                                     sender.as_ref(),
@@ -5383,7 +5381,7 @@ fn handle_mls<C: MlsConfig>(
                                 .map_err(storage_error("event"))?;
                             Ok(StateChange::MessageReceived {
                                 group_id: gid,
-                                event_id: delivery_id.to_vec(),
+                                event_id: event_id.to_vec(),
                                 body: ev.body,
                             })
                         }
@@ -5394,7 +5392,7 @@ fn handle_mls<C: MlsConfig>(
                             s.delivery
                                 .record_event_by(
                                     &gid,
-                                    delivery_id,
+                                    event_id,
                                     "file-pending",
                                     &ev.body,
                                     sender.as_ref(),
@@ -5402,7 +5400,7 @@ fn handle_mls<C: MlsConfig>(
                                 .map_err(storage_error("event"))?;
                             Ok(StateChange::FileAnnounced {
                                 group_id: gid,
-                                event_id: delivery_id.to_vec(),
+                                event_id: event_id.to_vec(),
                                 name: d.safe_name(),
                                 size: d.size,
                             })
@@ -5506,7 +5504,11 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
             .map_err(protocol_error("open"))?;
             let msg =
                 MlsMessage::from_bytes(&inner.payload).map_err(protocol_error("mls parse"))?;
-            handle_mls(&s, &engine, msg, &item.delivery_id).map(Some)
+            let event_id = s
+                .delivery
+                .event_id_for(&m.mailbox_id, &item.delivery_id)
+                .map_err(storage_error("event"))?;
+            handle_mls(&s, &engine, msg, &event_id).map(Some)
         });
         match outcome {
             Ok(Some(change)) => {
@@ -5622,7 +5624,7 @@ async fn refresh_manifests(s: &Session, conn: &mut Connection) -> Result<(), Cli
             s.client.unit_of_work(|| {
                 let (body, new, change) = s.client.peer_manifest_accept(&id, &signed)?;
                 if new {
-                    record_device_notices(s, &id, body.manifest_sequence, change, None)?;
+                    record_device_notices(s, &id, change, None)?;
                 }
                 Ok((body, new))
             })
