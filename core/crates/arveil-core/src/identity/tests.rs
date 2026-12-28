@@ -215,6 +215,13 @@ fn manifest_chain_sequence_and_conflicts() {
         accept_manifest(&m1, &root.public(), Some(&s2)),
         Err(IdentityError::ManifestRollback { got: 1, known: 2 })
     ));
+    // Whoever hears that it is old knows that this root signed it.
+    let forger = RootKey::generate().unwrap();
+    let forged = crate::signed::sign_value(MANIFEST_CONTEXT, &body1, &forger.signing).unwrap();
+    assert!(matches!(
+        accept_manifest(&forged, &root.public(), Some(&s2)),
+        Err(IdentityError::Signed(_))
+    ));
     // Same manifest again is idempotent.
     assert_eq!(
         accept_manifest(&m2, &root.public(), Some(&s2)).unwrap().1,

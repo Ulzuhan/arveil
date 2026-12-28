@@ -8,18 +8,18 @@ PAUSED = "a conversation waits for its creator to remove the retired device by h
 
 
 class DevicesTest(RigScenario):
-    @pending("a device list already replaced by a newer one ends the sync")
-    def test_a_contact_hears_from_somebody_who_retired_two_devices(self):
+    def test_the_others_hear_from_somebody_who_retired_two_devices(self):
         phone, bob = self.rig.enroll("phone", "bob")
-        laptop, tablet = self.rig.link(phone, "laptop"), self.rig.link(phone, "tablet")
-        phone.start(bob)
-        bob.sync()
-        # Bob is away meanwhile. He will learn the last list from the relay
-        # first, and then find both in the conversation.
+        laptop, tablet, watch = (self.rig.link(phone, name) for name in ("laptop", "tablet", "watch"))
+        phone.start(bob, watch)
+        bob.sync(), watch.sync()
+        # Bob and the watch are away meanwhile. They will learn the last list
+        # from the relay first, and then find both in the conversation.
         phone.revoke(laptop)
         phone.revoke(tablet)
         phone.send("still here")
-        self.expect(bob.sync().messages == ["still here"], "bob did not get the message")
+        for away in (bob, watch):
+            self.expect(away.sync().messages == ["still here"], f"{away.name} did not get the message")
 
     @pending(PAUSED)
     def test_a_conversation_of_two_goes_on_after_one_retires_a_device(self):
