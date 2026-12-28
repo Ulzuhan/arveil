@@ -33,7 +33,8 @@ Flutter → puente Rust ─┴→ arveil-app → arveil-core
 | Exclusión por operación | Sincronización, consulta de KeyPackages por red y reposición comparten una exclusión por perfil. `CompleteLink` y `ConfirmPairing` comparten otra exclusión, para evitar finalizadores simultáneos. Las consultas pueden avanzar durante esperas de red. |
 | Exclusión transaccional | [SharedConn::unit_of_work](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-core/src/storage.rs) mantiene un mutex reentrante durante toda la transacción; los callbacks de almacenamiento MLS pueden utilizar la misma conexión. `Client.conn` es privado. |
 | Transporte con límites de tiempo | [carrier.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/carrier.rs) limita conexión, handshake, petición y cierre. Un timeout de petición elimina el socket y el estado Noise. Se exige reconexión. |
-| Descargas recuperables | Un error de transporte conserva `file-pending` y el archivo `.part`; una sincronización posterior puede reanudar. No se convierte ese fallo transitorio en indisponibilidad definitiva. Un archivo que este dispositivo no puede escribir, por falta de espacio por ejemplo, también queda pendiente, y los mensajes de esa sincronización se confirman igualmente. |
+| Lectura del buzón | Una sincronización pide páginas hasta que una llega vacía y confirma cada página, en grupos de hasta 100 sobres, antes de pedir la siguiente. Así lee también lo que llega mientras tanto, y lo ya leído queda leído aunque se corte la conexión. Los relays anteriores no limitan una página por tamaño y cierran la conexión cuando no cabe en un marco; por eso, si se corta al pedir una página de 50, la sincronización conecta de nuevo y lee los 50 sobres siguientes de tres en tres, que siempre caben; si se corta con una página pequeña, termina. Lo que se escribe mientras tanto se envía entre páginas. Una sincronización se detiene al leer 500 sobres y avisa de que pueden quedar más: la app y `chat sync` inician entonces otra en el acto, y una revocación o un cierre que esperaban pasan entre las dos. |
+| Descargas recuperables | Un error de transporte conserva `file-pending` y el archivo `.part`; una sincronización posterior puede reanudar. No se convierte ese fallo transitorio en indisponibilidad definitiva. Un archivo que este dispositivo no puede escribir, por falta de espacio por ejemplo, también queda pendiente. Los mensajes se confirman antes de descargar ningún archivo, así que ninguno de los dos fallos los retiene. |
 | Alta y vinculación reutilizables | [onboarding.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/onboarding.rs) contiene identidad, inscripción, grants y emparejamiento. [link.rs](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-cli/src/link.rs) es presentación. |
 | Emparejamiento explícito | Inicio, espera, aprobación, consulta, confirmación y cancelación identifican la sesión. Se comprueban código y caducidad antes de iniciar la finalización. Cancelar tras el punto de compromiso devuelve `AlreadyCommitted`. |
 | Finalización reanudable | Grant directo y confirmación comparten `complete_device_link`. Las fases persistidas avanzan desde `Committing` hasta `Complete`; se valida la identidad del grant de reintento. Las pruebas cubren fallo inicial de red, éxito posterior y confirmaciones concurrentes con un solo buzón/ruta. |
@@ -576,7 +577,9 @@ Evidencia:
   de almacenamiento, de archivos o de falta de espacio (`NoSpace`) es de este
   dispositivo y se muestra como tal; cualquier otro fallo viene de un servidor
   que respondió. La pantalla muestra una línea sobre la última sincronización
-  correcta y nunca afirma que algo se haya entregado.
+  correcta y nunca afirma que algo se haya entregado. Si una sincronización se
+  detiene en su límite, el controlador inicia otra en el acto y el estado sigue
+  siendo sincronizando.
 
 Evidencia:
 

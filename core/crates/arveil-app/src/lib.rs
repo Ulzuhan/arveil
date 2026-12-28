@@ -69,7 +69,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 
 use arveil_core::attachments::{self, FileDescriptor};
-use arveil_core::channel::codec::Payload;
+use arveil_core::channel::codec::{EnvelopeItem, Payload};
 use arveil_core::client::{
     Client, ClientError, Conversation, OwnMailbox, Peer, StoredDevice, StoredRealm,
 };
@@ -668,10 +668,13 @@ pub enum StateChange {
         delivery_id: Vec<u8>,
         reason: String,
     },
+    /// The totals of every page the sync read.
     SyncCompleted {
         fetched: usize,
         new: usize,
         acked: usize,
+        /// It stopped at its limit: more may wait, for another sync to read.
+        more: bool,
     },
     EndpointFallback {
         url: String,
@@ -775,6 +778,15 @@ pub enum UploadRestartReason {
 pub struct OperationResult {
     pub changes: Vec<StateChange>,
     pub messages: Vec<MessageReceipt>,
+}
+
+impl OperationResult {
+    /// Whether a sync stopped at its limit, with more for the next to read.
+    pub fn more(&self) -> bool {
+        self.changes
+            .iter()
+            .any(|change| matches!(change, StateChange::SyncCompleted { more: true, .. }))
+    }
 }
 
 /// Errors are classified by operation, and interruptions used by durability
@@ -1149,6 +1161,7 @@ fn project(change: &StateChange) -> Option<ProgressKind> {
             fetched,
             new,
             acked,
+            ..
         } => ProgressKind::Synced {
             fetched: *fetched,
             new: *new,
@@ -5433,6 +5446,188 @@ fn handle_mls<C: MlsConfig>(
     }
 }
 
+/// Envelopes asked for at once.
+const PAGE: u16 = 50;
+/// As many of the largest envelopes as always fit in one frame.
+const SMALL_PAGE: u16 = 3;
+/// Envelopes named in one acknowledgement.
+const MAX_ACK: usize = 100;
+/// One sync stops here, so that whatever waits for it, such as revoking a
+/// device or closing the profile, does not wait for a mailbox of thousands.
+const MAX_SYNC_ENVELOPES: usize = 500;
+
+/// What a sync read from the mailbox.
+#[derive(Default)]
+struct Mail {
+    fetched: usize,
+    new: usize,
+    acked: usize,
+    /// It stopped at its limit: more may wait, for another sync to read.
+    more: bool,
+}
+
+/// Read the mailbox until a page comes empty. A short page does not mean the
+/// end, since the relay also limits them by size. Each page is acknowledged
+/// before the next is asked for, so the last read finds whatever arrived
+/// meanwhile, and what was read stays read if the connection is lost.
+async fn read_mailbox<C: MlsConfig>(
+    config: &ProfileConfig,
+    s: &Session,
+    b: &Bootstrap,
+    engine: &Engine<C>,
+    conn: &mut Connection,
+    m: &OwnMailbox,
+) -> Result<Mail, CliError> {
+    let mut mail = Mail {
+        // What earlier syncs kept and could not acknowledge.
+        acked: acknowledge(s, conn, m).await?,
+        ..Mail::default()
+    };
+    let mut cursor = s
+        .delivery
+        .cursor(&m.mailbox_id)
+        .map_err(storage_error("cursor"))? as u64;
+    let mut small_until = 0;
+    while mail.fetched < MAX_SYNC_ENVELOPES {
+        let page = if mail.fetched < small_until {
+            SMALL_PAGE
+        } else {
+            PAGE
+        };
+        let reply = conn
+            .request(Payload::EnvelopeFetch {
+                mailbox_id: m.mailbox_id.clone(),
+                read_capability: m.read_capability.clone(),
+                cursor,
+                limit: page,
+            })
+            .await;
+        let items = match reply {
+            Ok(Payload::Envelopes { items, .. }) => items,
+            Ok(other) => return Err(CliError::Protocol(format!("unexpected reply: {other:?}"))),
+            // Earlier relays do not limit a page by size, and close the
+            // connection when it does not fit in a frame: read as many as
+            // this page had in small ones.
+            Err(e) if e.kind() == FailureKind::Transport && page == PAGE => {
+                *conn = connect(config, s, b).await?;
+                small_until = mail.fetched + usize::from(PAGE);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        mail.fetched += items.len();
+
+        // Envelopes are processed in sequence order. The first one that
+        // cannot be processed stops the pass: later ones may depend on it
+        // (a roster after a commit), and the cursor only advances past what
+        // was processed or deduplicated, so the rest is retried next time.
+        let mut advanced_to = cursor;
+        let mut deferred = false;
+        for item in &items {
+            match receive(s, engine, m, item) {
+                Ok(Some(change)) => {
+                    mail.new += 1;
+                    record_change(change);
+                }
+                Ok(None) => record_change(StateChange::DuplicateDelivery {
+                    delivery_id: item.delivery_id.clone(),
+                }),
+                // Not a matter of this envelope: none can be kept until there
+                // is room, and the person has to know.
+                Err(e) if e.kind() == FailureKind::NoSpace => return Err(e),
+                Err(e) => {
+                    record_change(StateChange::DeliveryDeferred {
+                        delivery_id: item.delivery_id.clone(),
+                        reason: e.to_string(),
+                    });
+                    deferred = true;
+                    break;
+                }
+            }
+            advanced_to = item.seq;
+        }
+        mail.acked += acknowledge(s, conn, m).await?;
+        s.delivery
+            .set_cursor(&m.mailbox_id, advanced_to as i64)
+            .map_err(storage_error("cursor"))?;
+        // Only a page that goes further can lead to another one.
+        if deferred || advanced_to <= cursor {
+            return Ok(mail);
+        }
+        cursor = advanced_to;
+        // What was written meanwhile does not wait for the whole mailbox. A
+        // failure is told when the sync publishes at its end.
+        let _ = publish_pending(config, s, conn).await;
+    }
+    mail.more = true;
+    Ok(mail)
+}
+
+/// Keep one envelope and what it changes, together. `None` if it was already
+/// here.
+fn receive<C: MlsConfig>(
+    s: &Session,
+    engine: &Engine<C>,
+    m: &OwnMailbox,
+    item: &EnvelopeItem,
+) -> Result<Option<StateChange>, CliError> {
+    let ctx = EnvelopeContext::new(&s.realm.realm_id, &m.mailbox_id, &item.delivery_id);
+    s.client.unit_of_work(|| {
+        if !s
+            .delivery
+            .record_incoming(&m.mailbox_id, &item.delivery_id, item.seq as i64)
+            .map_err(storage_error("inbox"))?
+        {
+            return Ok(None);
+        }
+        let inner = envelope::open(
+            &s.device.keys.envelope_hpke.private,
+            &ctx,
+            &envelope::Sealed {
+                enc: item.hpke_enc.clone(),
+                ciphertext: item.ciphertext.clone(),
+            },
+        )
+        .map_err(protocol_error("open"))?;
+        let msg = MlsMessage::from_bytes(&inner.payload).map_err(protocol_error("mls parse"))?;
+        let event_id = s
+            .delivery
+            .event_id_for(&m.mailbox_id, &item.delivery_id)
+            .map_err(storage_error("event"))?;
+        handle_mls(s, engine, msg, &event_id).map(Some)
+    })
+}
+
+/// Tell the relay what this device keeps, which it can then delete. Returns
+/// how many envelopes that was.
+async fn acknowledge(
+    s: &Session,
+    conn: &mut Connection,
+    m: &OwnMailbox,
+) -> Result<usize, CliError> {
+    let unacked = s
+        .delivery
+        .unacked(&m.mailbox_id)
+        .map_err(storage_error("inbox"))?;
+    for group in unacked.chunks(MAX_ACK) {
+        let ids = group.iter().cloned().map(serde_bytes::ByteBuf::from);
+        let reply = conn
+            .request(Payload::EnvelopeAck {
+                mailbox_id: m.mailbox_id.clone(),
+                read_capability: m.read_capability.clone(),
+                delivery_ids: ids.collect(),
+            })
+            .await?;
+        if reply != Payload::Ack {
+            return Err(CliError::Protocol(format!("unexpected reply: {reply:?}")));
+        }
+        s.delivery
+            .mark_acked(&m.mailbox_id, group)
+            .map_err(storage_error("inbox"))?;
+    }
+    Ok(unacked.len())
+}
+
 /// `arveil chat sync --data-dir D <bootstrap>`
 async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     let b = Bootstrap::parse(bootstrap)?;
@@ -5460,85 +5655,14 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     // revoked it.
     refresh_manifests(&s, &mut conn).await?;
     replenish_key_packages(&s, &mut conn).await?;
-    let cursor = s
-        .delivery
-        .cursor(&m.mailbox_id)
-        .map_err(storage_error("cursor"))? as u64;
-    let (items, _fetched_next) = match conn
-        .request(Payload::EnvelopeFetch {
-            mailbox_id: m.mailbox_id.clone(),
-            read_capability: m.read_capability.clone(),
-            cursor,
-            limit: 50,
-        })
-        .await?
-    {
-        Payload::Envelopes { items, next_cursor } => (items, next_cursor),
-        other => return Err(CliError::Protocol(format!("unexpected reply: {other:?}"))),
-    };
-
-    // Envelopes are processed in sequence order. The first one that
-    // cannot be processed stops the pass: later ones may depend on it
-    // (a roster after a commit), and the cursor only advances past what
-    // was processed or deduplicated, so the rest is retried next time.
-    let mut new = 0;
-    let mut advanced_to = cursor;
-    for item in &items {
-        let ctx = EnvelopeContext::new(&s.realm.realm_id, &m.mailbox_id, &item.delivery_id);
-        let outcome: Result<Option<StateChange>, CliError> = s.client.unit_of_work(|| {
-            if !s
-                .delivery
-                .record_incoming(&m.mailbox_id, &item.delivery_id, item.seq as i64)
-                .map_err(storage_error("inbox"))?
-            {
-                return Ok(None);
-            }
-            let inner = envelope::open(
-                &s.device.keys.envelope_hpke.private,
-                &ctx,
-                &envelope::Sealed {
-                    enc: item.hpke_enc.clone(),
-                    ciphertext: item.ciphertext.clone(),
-                },
-            )
-            .map_err(protocol_error("open"))?;
-            let msg =
-                MlsMessage::from_bytes(&inner.payload).map_err(protocol_error("mls parse"))?;
-            let event_id = s
-                .delivery
-                .event_id_for(&m.mailbox_id, &item.delivery_id)
-                .map_err(storage_error("event"))?;
-            handle_mls(&s, &engine, msg, &event_id).map(Some)
-        });
-        match outcome {
-            Ok(Some(change)) => {
-                new += 1;
-                record_change(change);
-            }
-            Ok(None) => record_change(StateChange::DuplicateDelivery {
-                delivery_id: item.delivery_id.clone(),
-            }),
-            // Not a matter of this envelope: none can be kept until there
-            // is room, and the person has to know.
-            Err(e) if e.kind() == FailureKind::NoSpace => return Err(e),
-            Err(e) => {
-                record_change(StateChange::DeliveryDeferred {
-                    delivery_id: item.delivery_id.clone(),
-                    reason: e.to_string(),
-                });
-                break;
-            }
-        }
-        advanced_to = item.seq;
-    }
-    let next = advanced_to;
+    let mail = read_mailbox(config, &s, &b, &engine, &mut conn, &m).await?;
     // An in-person code is believed once its sender binds to a signed
     // credential; a network failure here waits for the next sync.
     let _ = requests::settle_in_person(&s, &engine, &mut conn).await;
     let _ = invitations::settle(&s, &engine, &mut conn).await;
-    // A file that this device cannot write stays pending, and is reported at
-    // the end: the messages are already kept, so they are acknowledged first.
-    let downloaded = if config.manual_attachments {
+    // Files wait for the sync that finishes the mailbox. One that this device
+    // cannot write stays pending, and is reported at the end.
+    let downloaded = if config.manual_attachments || mail.more {
         Ok(())
     } else {
         download_pending(&s, &mut conn, config).await
@@ -5549,37 +5673,11 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     {
         return downloaded;
     }
-    let unacked = s
-        .delivery
-        .unacked(&m.mailbox_id)
-        .map_err(storage_error("inbox"))?;
-    if !unacked.is_empty() {
-        match conn
-            .request(Payload::EnvelopeAck {
-                mailbox_id: m.mailbox_id.clone(),
-                read_capability: m.read_capability.clone(),
-                delivery_ids: unacked
-                    .iter()
-                    .cloned()
-                    .map(serde_bytes::ByteBuf::from)
-                    .collect(),
-            })
-            .await?
-        {
-            Payload::Ack => s
-                .delivery
-                .mark_acked(&m.mailbox_id, &unacked)
-                .map_err(storage_error("inbox"))?,
-            other => return Err(CliError::Protocol(format!("unexpected reply: {other:?}"))),
-        }
-    }
-    s.delivery
-        .set_cursor(&m.mailbox_id, next as i64)
-        .map_err(storage_error("cursor"))?;
     record_change(StateChange::SyncCompleted {
-        fetched: items.len(),
-        new,
-        acked: unacked.len(),
+        fetched: mail.fetched,
+        new: mail.new,
+        acked: mail.acked,
+        more: mail.more,
     });
     devices::prepare(config)?;
     publish_pending(config, &s, &mut conn).await?;
@@ -6865,6 +6963,7 @@ mod tests {
                         fetched: 2,
                         new: 1,
                         acked: 2,
+                        more: false,
                     });
                     seen.borrow_mut().push(subscription.try_recv());
                     Ok(())
@@ -6941,6 +7040,7 @@ mod tests {
                         fetched: 0,
                         new: 0,
                         acked: 0,
+                        more: false,
                     });
                     Ok(())
                 }),
@@ -6973,6 +7073,7 @@ mod tests {
                         fetched: 0,
                         new: 0,
                         acked: 0,
+                        more: false,
                     });
                     Ok(())
                 }),

@@ -24,7 +24,8 @@ CLI → `arveil-app` → `arveil-core`; Flutter calls the same application layer
 | Operation exclusion | Sync, network KeyPackage checks and replenishment share one exclusion per profile; `BeginPairing`/`CompleteLink`/`ConfirmPairing` share exclusion, pairing waits/approvals are serialized, and enrollment/recovery share another exclusion. Local queries can progress during network waits. |
 | Transactions | [SharedConn](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-core/src/storage.rs) holds a reentrant mutex throughout transactions, allowing MLS storage callbacks. `Client.conn` is private. |
 | Transport | [Carrier](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/carrier.rs) bounds connection, handshake, requests and close. Request timeout discards websocket/Noise and requires reconnection. |
-| Resumable downloads | Transport failure retains `file-pending` and `.part` for subsequent sync; it is not treated as permanent unavailability. A file that this device cannot write, for lack of space for example, stays pending too, and the messages of that sync are acknowledged all the same. |
+| Reading the mailbox | One sync asks for pages until one comes empty, and acknowledges each page, in groups of up to 100 envelopes, before it asks for the next. What arrives meanwhile is read too, and what was read stays read if the connection is lost. Earlier relays do not limit a page by size and close the connection when it does not fit in a frame, so if a request for a page of 50 loses the connection, the sync connects again and reads the next 50 envelopes three at a time, which always fit; losing the connection on a small page ends it. What is written meanwhile is sent between pages. A sync stops after 500 envelopes and says that more may wait: the app and `chat sync` then start another at once, and a revocation or a close that was waiting goes in between. |
+| Resumable downloads | Transport failure retains `file-pending` and `.part` for subsequent sync; it is not treated as permanent unavailability. A file that this device cannot write, for lack of space for example, stays pending too. Messages are acknowledged before any file is downloaded, so neither failure holds them back. |
 | Reusable onboarding | [Onboarding](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-app/src/onboarding.rs) owns identity, enrollment, grants and pairing; [CLI link](https://github.com/Ulzuhan/arveil/blob/main/core/crates/arveil-cli/src/link.rs) presents results. |
 | Explicit/resumable pairing | Sessions identify start/wait/approve/query/confirm/cancel. Code/expiry are checked before finalization; cancellation after commitment returns `AlreadyCommitted`. Direct grants and confirmation share persisted `Committing`→`Complete` phases with retry-grant identity checks. |
 | Cross-process exclusion | `ProfileGuard`/`Application` acquire an OS lock on `.arveil-profile.lock` after canonicalization. CLI also protects legacy commands. Another process receives `ProfileInUse`; unlocking does not delete the file. |
@@ -533,7 +534,8 @@ Evidence:
   as offline. A failure of storage, of files or of space (`NoSpace`) is this
   device's and is shown as such; any other failure comes from a server that
   answered. The screen shows one line about the last successful sync and never
-  claims delivery.
+  claims delivery. If a sync stops at its limit, the controller starts
+  another at once and the state stays syncing.
 
 Evidence:
 

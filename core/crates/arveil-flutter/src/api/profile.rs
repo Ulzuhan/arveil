@@ -209,6 +209,8 @@ pub struct ChatMutationView {
 
 pub struct SyncView {
     pub processed_envelopes: u32,
+    /// It stopped at its limit: more may wait, for another sync to read.
+    pub more: bool,
 }
 
 /// Why a profile could not be opened.
@@ -1333,6 +1335,7 @@ impl Profile {
                     _ => None,
                 })
                 .sum(),
+            more: result.more(),
         })
     }
 

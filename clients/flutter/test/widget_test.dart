@@ -99,7 +99,7 @@ class FakeProfile implements Profile {
   void stopActivity({required BigInt generation}) {}
   @override
   Future<SyncView> sync_({required String bootstrap}) async =>
-      const SyncView(processedEnvelopes: 0);
+      const SyncView(processedEnvelopes: 0, more: false);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

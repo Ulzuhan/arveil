@@ -318,6 +318,7 @@ fn render_change(change: StateChange) {
             fetched,
             new,
             acked,
+            ..
         } => {
             println!("synced: {fetched} envelope(s), {new} new, {acked} acked")
         }
@@ -496,8 +497,15 @@ pub fn send_file(
 }
 
 pub fn sync(data_dir: &Path, bootstrap: &str) -> Result<(), CliError> {
-    render(application(data_dir)?.sync(bootstrap).map_err(cli_error)?);
-    Ok(())
+    let app = application(data_dir)?;
+    loop {
+        let result = app.sync(bootstrap).map_err(cli_error)?;
+        let more = result.more();
+        render(result);
+        if !more {
+            return Ok(());
+        }
+    }
 }
 
 pub fn revoke(data_dir: &Path, bootstrap: &str, device_id: &str) -> Result<(), CliError> {
