@@ -539,6 +539,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'The server did not accept the sync. Your messages stay saved on this device; check the server details with whoever runs it.';
 
   @override
+  String get chatMessagesWaiting =>
+      'Some messages cannot be read yet because something about this conversation has not arrived. They will appear by themselves when it does.';
+
+  @override
   String get chatMessageTooLong => 'Write a message of up to 32 KiB.';
 
   @override
@@ -1373,6 +1377,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noticeSomeone => 'A contact';
 
   @override
+  String noticeLost(String who) {
+    return 'Messages from $who in this conversation were lost. If new ones do not arrive, start another conversation with them.';
+  }
+
+  @override
+  String get noticeLostGroup =>
+      'Messages in this conversation were lost. If new ones do not arrive, start another one or ask for one to be started.';
+
+  @override
   String previewAttachment(String name) {
     return 'Attachment: $name';
   }
@@ -1940,6 +1953,16 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get diagnosticsPrivacyBody =>
       'It includes no keys, identifiers, routes, addresses, invitations, names or the content of your conversations.';
+
+  @override
+  String diagnosticsDiscarded(int count) {
+    return 'Messages discarded since the app was opened: $count';
+  }
+
+  @override
+  String diagnosticsWaiting(int count) {
+    return 'Waiting: $count';
+  }
 
   @override
   String get diagnosticsSave => 'Save report';

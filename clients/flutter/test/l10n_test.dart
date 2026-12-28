@@ -84,8 +84,13 @@ void main() {
       'Not synced yet',
     );
     expect(
-      noticeText(null, const NoticeView(added: 2, removed: 1)),
+      noticeText(null, const NoticeView.devicesChanged(added: 2, removed: 1)),
       'A contact added 2 devices and removed a device.',
+    );
+    expect(
+      noticeText('Lucía', const NoticeView.outOfSync()),
+      'Messages from Lucía in this conversation were lost. If new ones do not '
+      'arrive, start another conversation with them.',
     );
     expect(
       describeFailure(

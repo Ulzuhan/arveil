@@ -117,10 +117,17 @@ class MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     if (event.notice case final notice?) {
+      final lost = notice is NoticeView_OutOfSync;
       return NoticeChip(
         key: Key('notice-${event.eventId}'),
+        icon: lost ? Icons.sync_problem : Icons.verified_user_outlined,
         text: noticeText(event.senderLabel, notice),
-        detail: senderVerified ? l10n.noticeSigned : l10n.noticeCompare,
+        // Only a change of devices has a signature to vouch for it.
+        detail: lost
+            ? null
+            : senderVerified
+            ? l10n.noticeSigned
+            : l10n.noticeCompare,
         meta: event.createdAt > 0 ? clockTime(_local(event.createdAt)) : null,
       );
     }

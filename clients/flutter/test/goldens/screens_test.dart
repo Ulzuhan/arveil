@@ -201,7 +201,7 @@ class ShowcaseProfile extends HistoryProfile {
             '',
             author: 'Pablo',
             identity: 'pablo',
-            notice: const NoticeView(added: 1, removed: 0),
+            notice: const NoticeView.devicesChanged(added: 1, removed: 0),
           ),
           said(
             '4',

@@ -13,16 +13,21 @@ String shortId(String id, [int length = 12]) =>
 bool isGroup(ConversationView row) =>
     row.peers.where((p) => !p.own).map((p) => p.identityId).toSet().length > 1;
 
-/// What a device-change notice says: who changed which devices. Counts
-/// only; Rust never names the devices.
+/// What a notice says: who changed which devices, in counts, since Rust
+/// never names the devices, or whose messages this device lost.
 String noticeText(String? who, NoticeView notice) {
   final s = currentStrings;
-  final added = notice.added > 0 ? s.noticeAdded(notice.added) : null;
-  final removed = notice.removed > 0 ? s.noticeRemoved(notice.removed) : null;
-  final change = added != null && removed != null
-      ? s.noticeBoth(added, removed)
-      : added ?? removed ?? '';
-  return s.noticeSentence(who ?? s.noticeSomeone, change);
+  switch (notice) {
+    case NoticeView_DevicesChanged(added: final more, removed: final fewer):
+      final added = more > 0 ? s.noticeAdded(more) : null;
+      final removed = fewer > 0 ? s.noticeRemoved(fewer) : null;
+      final change = added != null && removed != null
+          ? s.noticeBoth(added, removed)
+          : added ?? removed ?? '';
+      return s.noticeSentence(who ?? s.noticeSomeone, change);
+    case NoticeView_OutOfSync():
+      return who == null ? s.noticeLostGroup : s.noticeLost(who);
+  }
 }
 
 /// One line about a conversation's newest event, for its row in the list.

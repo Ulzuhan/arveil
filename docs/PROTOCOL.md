@@ -132,7 +132,7 @@ The policy and the identity of the coordinator must be bound to the authenticate
 
 The prototype profile allows a single coordinator per group to serialize commits; its suitability for V1 still has to be validated. The rest send authenticated proposals/requests. A member's own update operations are handled through the appropriate MLS operations and the coordinator; it is not accepted that any member produces arbitrary commits.
 
-**Implemented committer rule (M2.4).** The fixed coordinator is replaced by a deterministic successor, resolving [v0.3 review §3.1](REVIEW-v0.3.md#31-single-commit-coordinator). The `GroupPolicy` GroupContext extension (type `0xF000`, version 2) carries the creator's leaf for the record; the rule every member applies is that the authorized committer is the **lowest leaf that is not known to be revoked**. A device may displace the leaves below it only by removing them in the same commit, and only when each of them was revoked by a manifest that member verified under that identity's own root. The question is about the member of that group: what another conversation says about the same device id, under another identity, does not count. There is no election and no relay sequencing: losing the group's creator no longer means recreating the group. A member that has not yet seen the revoking manifest refuses the successor's commit and retries after its next manifest refresh, rather than trusting the commit's own claim.
+**Implemented committer rule (M2.4).** The fixed coordinator is replaced by a deterministic successor, resolving [v0.3 review §3.1](REVIEW-v0.3.md#31-single-commit-coordinator). The `GroupPolicy` GroupContext extension (type `0xF000`, version 2) carries the creator's leaf for the record; the rule every member applies is that the authorized committer is the **lowest leaf that is not known to be revoked**. A device may displace the leaves below it only by removing them in the same commit, and only when each of them was revoked by a manifest that member verified under that identity's own root. The question is about the member of that group: what another conversation says about the same device id, under another identity, does not count. There is no election and no relay sequencing: losing the group's creator no longer means recreating the group. A member that has not yet seen the revoking manifest does not apply the successor's commit, which [waits at the relay](#what-a-client-does-with-each-envelope) until this member has that manifest, rather than trusting the commit's own claim.
 
 **Preparation and acceptance:** generating a Commit is not the same as accepting it, nor does it authorize sending its Welcome. Persist the pending candidate, select the canonical commit per epoch and merge afterwards; release the Welcome only once acceptance is established. This is distinct from advancing the ratchet when encrypting application messages. [RFC 9420, section 14](https://www.rfc-editor.org/rfc/rfc9420#section-14).
 
@@ -140,7 +140,7 @@ In our prototype, the coordinator keeps a durable and irrevocable selection per 
 
 A bounded local log of authenticated commits and checkpoints is kept for offline devices. The server does not identify them as group control. Application messages are ordered by MLS state and local reception sequence; no global total ordering of messages or Matrix-style state resolution is offered.
 
-A repeated valid commit is deduplicated. A message from a future epoch is held pending in a bounded way until the missing commits are obtained. If they are definitively missing, a rejoin with new keys is required; never skip epochs by inventing state. Messages from old epochs are only accepted within the explicit window of retained secrets and according to the revocation policy.
+A repeated valid commit is deduplicated. A message from a future epoch waits at the relay, [within limits](#what-a-client-does-with-each-envelope), until the missing commits are obtained. If they are definitively missing, a rejoin with new keys is required; never skip epochs by inventing state. Messages from old epochs are only accepted within the explicit window of retained secrets and according to the revocation policy.
 
 Two incompatible commits for the same parent trigger `fork_suspected`: stop sending, preserve evidence and verify with participants. The coordinator cannot undo a commit already used to send messages by rolling back locally. Loss of the coordinator still allows sending application messages in a valid state, but blocks membership changes; recovery in the initial profile consists of creating a new group with re-verified participants and keeping the previous one as an archive. There is no automatic election. This limitation must be visible in the UI.
 
@@ -174,9 +174,46 @@ The transport semantics are **at least once**. The visible result must be idempo
 
 - A retry of `(mailbox_id, delivery_id)` with the same bytes returns the existing acceptance; with a different body it yields a conflict.
 - Network retries reuse the persisted envelope. If re-encryption for a new epoch is needed after an explicit recovery, a new event is created that references the previous one and keeps the possibly uncertain outcome visible.
-- The mailbox ACK only means that the receiver took durable custody. A future envelope may be persisted as pending, without a displayed message. The UI does not equate it with reading.
-- The realm sends a `mailbox_wakeup` frame over the channel to announce availability; fetch and a durable cursor allow recovering lost notices. A cursor is not a proof of group ordering.
+- The mailbox ACK only means that the receiver took durable custody, or that the envelope is of no use to it. The UI does not equate it with reading. An envelope that still waits for something is neither acknowledged nor stored in the profile: it stays at the relay until it can be read or it expires.
+- The realm sends a `mailbox_wakeup` frame over the channel to announce availability; fetching allows recovering lost notices. Every sync starts at the beginning of the queue, which only holds what was not acknowledged, so it also reads what a relay restored from a copy brings back. The cursor is the position within one sync, not a proof of group ordering.
 - Content deleted by the user is not resent without an explicit policy. TTL and a missing ACK leave an expired/unknown state, not "delivered".
+
+### What a client does with each envelope
+
+An envelope is applied, refused or left waiting, and none of the three keeps the next one from being read. A refused envelope is recorded and acknowledged, so the relay deletes it. One that waits stays at the relay, and every sync tries it again.
+
+| Envelope | Result |
+|---|---|
+| Valid message, group change, invitation, route list or device list | Applied |
+| Delivery ID already recorded | Acknowledged again, with no other effect |
+| Device list already superseded; unknown kind of event; message of a declined conversation | Read, with no effect |
+| Envelope that does not open, or that holds something other than an MLS message; content that cannot be read | Refused |
+| Invalid signature or encryption; message that MLS cannot process; key already used; message of this same device; epoch whose keys are no longer kept | Refused |
+| Invitation whose one-time key this device no longer has, to a conversation it is already in, or whose identifier is not 32 bytes long; message of an unknown conversation with such an identifier | Refused; the conversation it already has does not change |
+| Device list with the number of another one, that does not follow the last one, or not signed by its identity | Refused |
+| Message that skips more than 1,024 messages of the same device | Refused, and the conversation says once per epoch that messages were lost |
+| Group change that the [group policy](#changes-ordering-and-partitions) does not allow, including one that skips this same device | Refused, if in this sync the relay answered with the device list of everybody in the conversation; otherwise it waits, since a revocation may be missing |
+| Group change from a device that has below it the leaf of another device not known to be revoked | Waits for the device list that revokes that one |
+| Message of a later epoch | Waits for the group changes before it |
+| Message of an unknown conversation | Waits for its invitation |
+| Device list of an unknown identity | Waits for the route of one of its devices |
+| Any, when this device cannot read or write its own store | The sync ends with that error, and the envelope is not acknowledged |
+
+When something is applied that an envelope was waiting for, that envelope comes in at once, before the next one in the queue and starting with the oldest, so that the history keeps the order of the queue.
+
+Whoever knows a route can send useless envelopes to it, so refusing them does not notify anyone: the application only counts them. What waits has these limits:
+
+| Scope | Limit |
+|---|---|
+| Each conversation of the profile | 500 envelopes or 16 MiB |
+| Of those, the ones that wait for a route or a device list, which every sync opens again | 64 envelopes |
+| Each unknown conversation | 64 envelopes |
+| All unknown conversations together | 128 envelopes |
+| The whole mailbox | 800 envelopes or 64 MiB |
+
+Beyond a limit, the oldest envelope of the conversation that holds the most in that scope is refused, so that none loses its envelopes because of another that holds more. The 64 oldest group changes of each conversation of the profile go only when that conversation has nothing else waiting, because without one of them this device cannot go on in the group. If the refused envelope belongs to a conversation of the profile, the conversation says that messages were lost.
+
+The notice of lost messages names who wrote them only if the message is of the present epoch and every other device in the conversation is known to belong to one same person.
 
 ### Channel frame catalog
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import 'design/design.dart';
+import 'diagnostics.dart' show MailLog;
 import 'profile_session.dart' show failureText;
 import 'rust/api/profile.dart';
 
@@ -138,8 +139,10 @@ class _DevicesPageState extends State<DevicesPage> {
                     onPressed: _busy
                         ? null
                         : () => _run(() async {
-                            await widget.profile.sync_(
-                              bootstrap: widget.bootstrap,
+                            MailLog.record(
+                              await widget.profile.sync_(
+                                bootstrap: widget.bootstrap,
+                              ),
                             );
                           }),
                     icon: const Icon(Icons.sync),

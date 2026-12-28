@@ -65,6 +65,27 @@ abstract final class FailureLog {
   static void clear() => _codes.clear();
 }
 
+/// How many envelopes the syncs could not read, kept only in memory. Which
+/// ones and why stays out: whoever sends them could decide what it says.
+abstract final class MailLog {
+  static int _discarded = 0;
+  static int _waiting = 0;
+
+  static void record(SyncView result) {
+    _discarded += result.rejected;
+    if (!result.more) _waiting = result.waiting;
+  }
+
+  /// Of no use, since the application opened.
+  static int get discarded => _discarded;
+
+  /// Still at the server in the last whole sync.
+  static int get waiting => _waiting;
+
+  @visibleForTesting
+  static void clear() => _discarded = _waiting = 0;
+}
+
 /// A report for whoever helps with a problem: versions, system, language,
 /// the update channel, the profile's state in counts, and failure codes. No
 /// keys, identifiers, routes, addresses, invitations, names or content.
@@ -120,6 +141,8 @@ Future<String> diagnosticReport(
     'active devices: $devices',
     'identity kit: $kit',
     'keys for new groups: ${session.keyPackages?.level.name ?? 'unknown'}',
+    'messages discarded: ${MailLog.discarded}',
+    'messages waiting: ${MailLog.waiting}',
     'recent failures: ${failures.isEmpty ? 'none' : failures.join(', ')}',
     '',
   ].join('\n');

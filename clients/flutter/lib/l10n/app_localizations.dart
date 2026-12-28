@@ -950,6 +950,12 @@ abstract class AppLocalizations {
   /// **'El servidor no aceptó la sincronización. Tus mensajes siguen guardados en este dispositivo; comprueba los datos del servidor con quien lo administra.'**
   String get chatSyncRefused;
 
+  /// No description provided for @chatMessagesWaiting.
+  ///
+  /// In es, this message translates to:
+  /// **'Hay mensajes que todavía no se pueden leer porque falta información de esta conversación. Aparecerán solos cuando llegue.'**
+  String get chatMessagesWaiting;
+
   /// No description provided for @chatMessageTooLong.
   ///
   /// In es, this message translates to:
@@ -2276,6 +2282,18 @@ abstract class AppLocalizations {
   /// **'Un contacto'**
   String get noticeSomeone;
 
+  /// No description provided for @noticeLost.
+  ///
+  /// In es, this message translates to:
+  /// **'Se han perdido mensajes de {who} en esta conversación. Si no te llegan los nuevos, empieza otra conversación con esa persona.'**
+  String noticeLost(String who);
+
+  /// No description provided for @noticeLostGroup.
+  ///
+  /// In es, this message translates to:
+  /// **'Se han perdido mensajes en esta conversación. Si no te llegan los nuevos, empieza otra o pide que la empiecen.'**
+  String get noticeLostGroup;
+
   /// No description provided for @previewAttachment.
   ///
   /// In es, this message translates to:
@@ -3223,6 +3241,18 @@ abstract class AppLocalizations {
   /// In es, this message translates to:
   /// **'No incluye claves, identificadores, rutas, direcciones, invitaciones, nombres ni el contenido de tus conversaciones.'**
   String get diagnosticsPrivacyBody;
+
+  /// No description provided for @diagnosticsDiscarded.
+  ///
+  /// In es, this message translates to:
+  /// **'Mensajes descartados desde que se abrió la app: {count}'**
+  String diagnosticsDiscarded(int count);
+
+  /// No description provided for @diagnosticsWaiting.
+  ///
+  /// In es, this message translates to:
+  /// **'En espera: {count}'**
+  String diagnosticsWaiting(int count);
 
   /// No description provided for @diagnosticsSave.
   ///

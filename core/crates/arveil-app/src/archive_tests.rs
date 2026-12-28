@@ -1,5 +1,5 @@
 use super::*;
-use arveil_core::delivery::{EventSender, NOTICE_KINDS};
+use arveil_core::delivery::{DEVICES_CHANGED, EventSender, OUT_OF_SYNC};
 use rusqlite::params;
 
 struct Fixture {
@@ -312,7 +312,7 @@ fn archives_name_authors_without_overwriting_them_or_carrying_notices() {
         .record_event(&group, &[3; 16], "received", b"sin autor")
         .unwrap();
     // Notices are local state: they neither break nor enter the export.
-    for (n, kind) in NOTICE_KINDS.iter().enumerate() {
+    for (n, kind) in [DEVICES_CHANGED, OUT_OF_SYNC].into_iter().enumerate() {
         let change = DeviceChange {
             added: 1,
             removed: 0,

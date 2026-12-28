@@ -204,7 +204,8 @@ async fn serve(
                     hpke_enc: vec![],
                     ciphertext: vec![],
                 }];
-                items.retain(|item| item.seq > cursor);
+                let acked = probe.acked.lock().unwrap();
+                items.retain(|item| item.seq > cursor && !acked.contains(&item.delivery_id));
                 Payload::Envelopes {
                     items,
                     next_cursor: 5,
@@ -508,7 +509,6 @@ fn a_file_that_cannot_be_written_waits_without_holding_back_the_messages() {
         "{error:?}"
     );
     assert_eq!(*relay.probe.acked.lock().unwrap(), [vec![6; 16]]);
-    assert_eq!(s.delivery.cursor(&mailbox).unwrap(), 5);
     let pending = s.delivery.events_of_kind("file-pending").unwrap();
     assert_eq!(pending[0].0, incoming);
 

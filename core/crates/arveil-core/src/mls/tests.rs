@@ -1,8 +1,10 @@
 //! M0.5 integration tests (issue #18): 1:1 and 3-member groups, Add and
 //! Remove, application messages, policy enforcement, transactional units.
 
+use mls_rs::error::MlsError;
 use mls_rs::group::ReceivedMessage;
 use mls_rs::{MlsMessage, client_builder::MlsConfig, group::Group};
+use mls_rs_core::group::GroupStateStorage;
 
 use super::*;
 use crate::storage::SharedConn;
@@ -412,6 +414,75 @@ fn group_without_policy_fails_closed() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("no Arveil policy extension"), "got: {err}");
+}
+
+#[test]
+fn an_invitation_is_kept_only_under_an_identifier_of_its_own() {
+    let alice = peer("alice");
+    let bob = peer("bob");
+    let stored = |id: &[u8]| {
+        store::SqliteGroupStore::new(bob.conn.clone())
+            .state(id)
+            .unwrap()
+    };
+    let invite = |group: &mut Group<_>| {
+        let package = bob.engine.key_package().unwrap();
+        let commit = group.commit_builder().add_member(package).unwrap();
+        let commit = commit.build().unwrap();
+        group.apply_pending_commit().unwrap();
+        commit.welcome_messages[0].clone()
+    };
+    for length in [0, 1, GROUP_ID_LEN - 1, GROUP_ID_LEN + 1] {
+        let id = vec![7; length];
+        let mut group = alice.engine.create_group_named(id.clone()).unwrap();
+        let error = bob.engine.join(&invite(&mut group)).err().unwrap();
+        assert!(matches!(error, JoinError::GroupIdLength(found) if found == length));
+        assert!(stored(&id).is_none());
+    }
+
+    // The library gives that length to the groups this client creates.
+    let mut group = alice.engine.create_group().unwrap();
+    assert_eq!(group.group_id().len(), GROUP_ID_LEN);
+    let mut joined = bob.engine.join(&invite(&mut group)).unwrap();
+    joined.write_to_storage().unwrap();
+    let before = stored(group.group_id());
+    let mut other = alice
+        .engine
+        .create_group_named(group.group_id().to_vec())
+        .unwrap();
+    let error = bob.engine.join(&invite(&mut other)).err().unwrap();
+    assert!(matches!(error, JoinError::KnownGroup));
+    assert!(before.is_some() && stored(group.group_id()) == before);
+}
+
+#[test]
+fn a_device_that_cannot_read_who_is_revoked_does_not_judge_a_change() {
+    let alice = peer("alice");
+    let bob = peer("bob");
+    let mut group = alice.engine.create_group().unwrap();
+    let invitation = group
+        .commit_builder()
+        .add_member(bob.engine.key_package().unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+    group.apply_pending_commit().unwrap();
+    let rogue = rogue_commit_from(&bob, &invitation.welcome_messages[0]);
+
+    let refusal = |group: &mut Group<_>| match group.process_incoming_message(rogue.clone()) {
+        Err(MlsError::MlsRulesError(error)) => {
+            let error = error.inner_dyn_error().downcast_ref::<PolicyError>();
+            matches!(error, Some(PolicyError::Storage(_)))
+        }
+        other => panic!("not refused by the policy: {other:?}"),
+    };
+    assert!(!refusal(&mut group), "it can read that nobody is revoked");
+    alice
+        .conn
+        .lock()
+        .execute_batch("DROP TABLE identity_devices")
+        .unwrap();
+    assert!(refusal(&mut group));
 }
 
 #[test]

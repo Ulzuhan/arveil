@@ -4838,12 +4838,23 @@ impl SseDecode for crate::api::profile::ManagedDeviceView {
 impl SseDecode for crate::api::profile::NoticeView {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_added = <u32>::sse_decode(deserializer);
-        let mut var_removed = <u32>::sse_decode(deserializer);
-        return crate::api::profile::NoticeView {
-            added: var_added,
-            removed: var_removed,
-        };
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                let mut var_added = <u32>::sse_decode(deserializer);
+                let mut var_removed = <u32>::sse_decode(deserializer);
+                return crate::api::profile::NoticeView::DevicesChanged {
+                    added: var_added,
+                    removed: var_removed,
+                };
+            }
+            1 => {
+                return crate::api::profile::NoticeView::OutOfSync;
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
 
@@ -5374,9 +5385,15 @@ impl SseDecode for crate::api::profile::SyncView {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_processedEnvelopes = <u32>::sse_decode(deserializer);
         let mut var_more = <bool>::sse_decode(deserializer);
+        let mut var_rejected = <u32>::sse_decode(deserializer);
+        let mut var_waiting = <u32>::sse_decode(deserializer);
+        let mut var_waitingIn = <Vec<String>>::sse_decode(deserializer);
         return crate::api::profile::SyncView {
             processed_envelopes: var_processedEnvelopes,
             more: var_more,
+            rejected: var_rejected,
+            waiting: var_waiting,
+            waiting_in: var_waitingIn,
         };
     }
 }
@@ -6499,11 +6516,18 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::profile::ManagedDeviceView>
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::profile::NoticeView {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.added.into_into_dart().into_dart(),
-            self.removed.into_into_dart().into_dart(),
-        ]
-        .into_dart()
+        match self {
+            crate::api::profile::NoticeView::DevicesChanged { added, removed } => [
+                0.into_dart(),
+                added.into_into_dart().into_dart(),
+                removed.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::api::profile::NoticeView::OutOfSync => [1.into_dart()].into_dart(),
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
@@ -6943,6 +6967,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::profile::SyncView {
         [
             self.processed_envelopes.into_into_dart().into_dart(),
             self.more.into_into_dart().into_dart(),
+            self.rejected.into_into_dart().into_dart(),
+            self.waiting.into_into_dart().into_dart(),
+            self.waiting_in.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -7617,8 +7644,19 @@ impl SseEncode for crate::api::profile::ManagedDeviceView {
 impl SseEncode for crate::api::profile::NoticeView {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <u32>::sse_encode(self.added, serializer);
-        <u32>::sse_encode(self.removed, serializer);
+        match self {
+            crate::api::profile::NoticeView::DevicesChanged { added, removed } => {
+                <i32>::sse_encode(0, serializer);
+                <u32>::sse_encode(added, serializer);
+                <u32>::sse_encode(removed, serializer);
+            }
+            crate::api::profile::NoticeView::OutOfSync => {
+                <i32>::sse_encode(1, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
 
@@ -8037,6 +8075,9 @@ impl SseEncode for crate::api::profile::SyncView {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u32>::sse_encode(self.processed_envelopes, serializer);
         <bool>::sse_encode(self.more, serializer);
+        <u32>::sse_encode(self.rejected, serializer);
+        <u32>::sse_encode(self.waiting, serializer);
+        <Vec<String>>::sse_encode(self.waiting_in, serializer);
     }
 }
 

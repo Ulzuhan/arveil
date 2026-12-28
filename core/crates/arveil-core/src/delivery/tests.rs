@@ -396,10 +396,26 @@ fn notices_are_never_unread() {
         device_id: None,
         identity_id: Some(vec![3; 32]),
     };
-    delivery
-        .record_event_by(&group, b"notice", DEVICES_CHANGED, b"", Some(&them))
-        .unwrap();
-    assert_eq!(delivery.unread_count(&group, Some(&[9u8; 32])).unwrap(), 0);
+    for kind in [DEVICES_CHANGED, OUT_OF_SYNC] {
+        delivery
+            .record_event_by(&group, kind.as_bytes(), kind, b"", Some(&them))
+            .unwrap();
+        let unread = delivery.unread_count(&group, Some(&[9u8; 32])).unwrap();
+        assert_eq!(unread, 0, "{kind}");
+    }
+}
+
+#[test]
+fn a_loss_is_said_once_for_each_epoch_of_each_conversation() {
+    let conn = SharedConn::open_in_memory().unwrap();
+    let delivery = Delivery::open(conn).unwrap();
+    let who = Some(vec![3; 32]);
+    for (group, epoch) in [(1, 1), (1, 1), (1, 2), (2, 1), (1, 1)] {
+        delivery
+            .record_out_of_sync(&[group; 32], epoch, who.clone())
+            .unwrap();
+    }
+    assert_eq!(delivery.events_of_kind(OUT_OF_SYNC).unwrap().len(), 3);
 }
 
 #[test]

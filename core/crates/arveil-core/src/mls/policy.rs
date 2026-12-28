@@ -79,6 +79,9 @@ pub enum PolicyError {
     ExternalCommit,
     #[error("policy extension unreadable: {0}")]
     Extension(String),
+    /// Not a matter of the commit: this device cannot say who is revoked.
+    #[error("revocations cannot be read: {0}")]
+    Storage(#[source] rusqlite::Error),
 }
 
 impl IntoAnyError for PolicyError {
@@ -102,11 +105,15 @@ pub struct PolicyRules {
     conn: Option<SharedConn>,
 }
 
-/// Is this member of the group recorded as revoked? If the store cannot
-/// answer, the member counts as active, so that nobody takes its place.
-fn revoked(conn: &Option<SharedConn>, group_id: &[u8], device_id: &[u8]) -> bool {
-    conn.as_ref().is_some_and(|conn| {
-        crate::client::leaf_revoked(&conn.lock(), group_id, device_id).unwrap_or(false)
+/// Is this member of the group recorded as revoked? Rules without a store
+/// know of no revocation.
+fn revoked(
+    conn: &Option<SharedConn>,
+    group_id: &[u8],
+    device_id: &[u8],
+) -> Result<bool, PolicyError> {
+    conn.as_ref().map_or(Ok(false), |conn| {
+        crate::client::leaf_revoked(&conn.lock(), group_id, device_id).map_err(PolicyError::Storage)
     })
 }
 
@@ -170,7 +177,7 @@ impl MlsRules for PolicyRules {
             .members_iter()
             .filter(|m| m.index < committer)
         {
-            if !revoked(&self.conn, current_context.group_id(), &device_of(&member)) {
+            if !revoked(&self.conn, current_context.group_id(), &device_of(&member))? {
                 return Err(PolicyError::UnauthorizedCommitter {
                     committer,
                     blocking: member.index,

@@ -3950,13 +3950,17 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   @protected
   NoticeView dco_decode_notice_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
-    return NoticeView(
-      added: dco_decode_u_32(arr[0]),
-      removed: dco_decode_u_32(arr[1]),
-    );
+    switch (raw[0]) {
+      case 0:
+        return NoticeView_DevicesChanged(
+          added: dco_decode_u_32(raw[1]),
+          removed: dco_decode_u_32(raw[2]),
+        );
+      case 1:
+        return NoticeView_OutOfSync();
+      default:
+        throw Exception("unreachable");
+    }
   }
 
   @protected
@@ -4306,11 +4310,14 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   SyncView dco_decode_sync_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return SyncView(
       processedEnvelopes: dco_decode_u_32(arr[0]),
       more: dco_decode_bool(arr[1]),
+      rejected: dco_decode_u_32(arr[2]),
+      waiting: dco_decode_u_32(arr[3]),
+      waitingIn: dco_decode_list_String(arr[4]),
     );
   }
 
@@ -5224,9 +5231,21 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   @protected
   NoticeView sse_decode_notice_view(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_added = sse_decode_u_32(deserializer);
-    var var_removed = sse_decode_u_32(deserializer);
-    return NoticeView(added: var_added, removed: var_removed);
+
+    var tag_ = sse_decode_i_32(deserializer);
+    switch (tag_) {
+      case 0:
+        var var_added = sse_decode_u_32(deserializer);
+        var var_removed = sse_decode_u_32(deserializer);
+        return NoticeView_DevicesChanged(
+          added: var_added,
+          removed: var_removed,
+        );
+      case 1:
+        return NoticeView_OutOfSync();
+      default:
+        throw UnimplementedError('');
+    }
   }
 
   @protected
@@ -5706,7 +5725,16 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_processedEnvelopes = sse_decode_u_32(deserializer);
     var var_more = sse_decode_bool(deserializer);
-    return SyncView(processedEnvelopes: var_processedEnvelopes, more: var_more);
+    var var_rejected = sse_decode_u_32(deserializer);
+    var var_waiting = sse_decode_u_32(deserializer);
+    var var_waitingIn = sse_decode_list_String(deserializer);
+    return SyncView(
+      processedEnvelopes: var_processedEnvelopes,
+      more: var_more,
+      rejected: var_rejected,
+      waiting: var_waiting,
+      waitingIn: var_waitingIn,
+    );
   }
 
   @protected
@@ -6531,8 +6559,17 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   @protected
   void sse_encode_notice_view(NoticeView self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_u_32(self.added, serializer);
-    sse_encode_u_32(self.removed, serializer);
+    switch (self) {
+      case NoticeView_DevicesChanged(
+        added: final added,
+        removed: final removed,
+      ):
+        sse_encode_i_32(0, serializer);
+        sse_encode_u_32(added, serializer);
+        sse_encode_u_32(removed, serializer);
+      case NoticeView_OutOfSync():
+        sse_encode_i_32(1, serializer);
+    }
   }
 
   @protected
@@ -6958,6 +6995,9 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self.processedEnvelopes, serializer);
     sse_encode_bool(self.more, serializer);
+    sse_encode_u_32(self.rejected, serializer);
+    sse_encode_u_32(self.waiting, serializer);
+    sse_encode_list_String(self.waitingIn, serializer);
   }
 
   @protected

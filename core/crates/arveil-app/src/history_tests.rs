@@ -99,11 +99,25 @@ fn received_messages_name_their_sender_and_keep_their_time() {
     let from_other = other_group
         .encrypt_application_message(&text("hola desde otra identidad"), vec![])
         .unwrap();
-    handle_mls(&s, &receiving, from_other, b"from-other-0001").unwrap();
+    handle_mls(
+        &s,
+        &receiving,
+        from_other,
+        b"from-other-0001",
+        &HashSet::new(),
+    )
+    .unwrap();
     let from_linked = linked_group
         .encrypt_application_message(&text("desde mi otro dispositivo"), vec![])
         .unwrap();
-    handle_mls(&s, &receiving, from_linked, b"from-linked-001").unwrap();
+    handle_mls(
+        &s,
+        &receiving,
+        from_linked,
+        b"from-linked-001",
+        &HashSet::new(),
+    )
+    .unwrap();
     // Rows recorded before senders were kept.
     s.delivery
         .record_event(&gid, b"legacy-received", "received", b"sin remitente")
@@ -364,7 +378,14 @@ fn a_contacts_new_device_is_announced_in_every_shared_conversation() {
     let message = other_group
         .encrypt_application_message(&encode_event("manifest", &baseline).unwrap(), vec![])
         .unwrap();
-    handle_mls(&s, &receiving, message, b"manifest-first-1").unwrap();
+    handle_mls(
+        &s,
+        &receiving,
+        message,
+        b"manifest-first-1",
+        &HashSet::new(),
+    )
+    .unwrap();
     assert!(notices(&gid).is_empty());
 
     // The contact links another device.
@@ -377,17 +398,24 @@ fn a_contacts_new_device_is_announced_in_every_shared_conversation() {
     let message = other_group
         .encrypt_application_message(&encode_event("manifest", &next).unwrap(), vec![])
         .unwrap();
-    handle_mls(&s, &receiving, message, b"manifest-second2").unwrap();
+    handle_mls(
+        &s,
+        &receiving,
+        message,
+        b"manifest-second2",
+        &HashSet::new(),
+    )
+    .unwrap();
     for group_id in [&gid, &second] {
         let found = notices(group_id);
         assert_eq!(found.len(), 1, "one notice in each shared conversation");
         let notice = &found[0];
         assert_eq!(
             notice.notice,
-            Some(DeviceChange {
+            Some(Notice::DevicesChanged(DeviceChange {
                 added: 1,
                 removed: 0
-            })
+            }))
         );
         assert_eq!(notice.sender_identity, Some(other_root.identity_id()));
         assert!(notice.sender_label.is_some());
@@ -402,14 +430,28 @@ fn a_contacts_new_device_is_announced_in_every_shared_conversation() {
     let message = other_group
         .encrypt_application_message(&encode_event("manifest", &next).unwrap(), vec![])
         .unwrap();
-    handle_mls(&s, &receiving, message, b"manifest-repeat3").unwrap();
+    handle_mls(
+        &s,
+        &receiving,
+        message,
+        b"manifest-repeat3",
+        &HashSet::new(),
+    )
+    .unwrap();
     assert_eq!(notices(&gid).len(), 1);
     // Another change is another notice.
     let (last, _) = other.device_revoke(&pending.keys.device_id).unwrap();
     let message = other_group
         .encrypt_application_message(&encode_event("manifest", &last).unwrap(), vec![])
         .unwrap();
-    handle_mls(&s, &receiving, message, b"manifest-fourth4").unwrap();
+    handle_mls(
+        &s,
+        &receiving,
+        message,
+        b"manifest-fourth4",
+        &HashSet::new(),
+    )
+    .unwrap();
     assert_eq!(notices(&gid).len(), 2);
 
     drop((s, receiving, engine, client));

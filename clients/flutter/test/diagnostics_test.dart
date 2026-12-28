@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'navigation_test.dart' show HomeProfile;
+import 'widget_test.dart' show synced;
 
 /// Everything a real profile could leak, each marked so a test can look
 /// for it in the report.
@@ -113,7 +114,10 @@ Future<ProfileSession> openSecret() async {
 }
 
 void main() {
-  setUp(FailureLog.clear);
+  setUp(() {
+    FailureLog.clear();
+    MailLog.clear();
+  });
 
   test('failure codes keep the kind and operation, never the reason', () {
     expect(
@@ -182,6 +186,7 @@ void main() {
           reason: 'PRIVATE-REASON /srv/SECRET-PATH/profile SECRET-HOST.example',
         ),
       );
+      MailLog.record(synced(rejected: 4, waiting: 2, waitingIn: secrets));
       final report = await diagnosticReport(
         session,
         language: 'es',
@@ -197,6 +202,7 @@ void main() {
       expect(report, contains('conversations: 1'));
       expect(report, contains('active devices: 2'));
       expect(report, contains('identity kit: stale'));
+      expect(report, contains('messages discarded: 4\nmessages waiting: 2'));
       expect(report, contains('recent failures: transport:sync'));
       expect(report, contains('version: local build'));
       expect(report, contains('updates: none'));
@@ -239,6 +245,7 @@ void main() {
     final session = await tester.runAsync(openSecret);
     addTearDown(session!.dispose);
     final files = MemoryDiagnosticFiles();
+    MailLog.record(synced(rejected: 4, waiting: 2));
     await tester.pumpWidget(
       MaterialApp(
         home: DiagnosticsPage(session: session, files: files),
@@ -250,6 +257,12 @@ void main() {
         .widget<SelectableText>(find.byKey(const Key('diagnostic-report')))
         .data!;
     expect(shown, contains('conversations: 1'));
+    expect(
+      find.text(
+        'Mensajes descartados desde que se abrió la app: 4\nEn espera: 2',
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('save-diagnostics')));
     await tester.pumpAndSettle();
     expect(files.saved, shown);
