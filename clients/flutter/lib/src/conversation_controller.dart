@@ -420,15 +420,22 @@ class ConversationController extends ChangeNotifier {
     syncing = true;
     syncState = SyncState.syncing;
     _changed();
+    var more = false;
     try {
       do {
-        _syncAgain = false;
+        _syncAgain = more = false;
         try {
-          await profile.sync_(bootstrap: bootstrap);
+          final result = await profile.sync_(bootstrap: bootstrap);
           if (_disposed) return;
           networkError = null;
-          lastSynced = DateTime.now();
-          syncState = SyncState.synced;
+          more = result.more;
+          if (more) {
+            // The server answered, and the next round goes on reading.
+            syncState = SyncState.syncing;
+          } else {
+            lastSynced = DateTime.now();
+            syncState = SyncState.synced;
+          }
         } catch (failure) {
           FailureLog.record(failure);
           // Only a transport failure means the server was not reached, and
@@ -452,7 +459,7 @@ class ConversationController extends ChangeNotifier {
           _syncAgain = false;
         }
         await refresh();
-      } while (_syncAgain && !_disposed);
+      } while ((more || _syncAgain) && !_disposed);
     } finally {
       syncing = false;
       _changed();

@@ -60,7 +60,7 @@ class DevicesProfile extends ChatProfile {
   Future<SyncView> sync_({required String bootstrap}) async {
     syncs++;
     published = true;
-    return const SyncView(processedEnvelopes: 0);
+    return const SyncView(processedEnvelopes: 0, more: false);
   }
 }
 

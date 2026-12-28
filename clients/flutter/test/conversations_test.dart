@@ -133,7 +133,7 @@ class ChatProfile extends FakeProfile {
       );
     }
     if (syncFailure case final failure?) throw failure;
-    return const SyncView(processedEnvelopes: 0);
+    return const SyncView(processedEnvelopes: 0, more: false);
   }
 
   @override
@@ -284,7 +284,9 @@ void main() {
       expect(chat.events.single.eventId, 'event-1');
       expect(await chat.send('persisted while offline'), isTrue);
       expect(profile.sends, 1);
-      profile.network!.complete(const SyncView(processedEnvelopes: 0));
+      profile.network!.complete(
+        const SyncView(processedEnvelopes: 0, more: false),
+      );
       await sync;
       await joined;
       expect(joinedFinished, isTrue);
@@ -292,6 +294,78 @@ void main() {
       expect(chat.events.length, 2);
     },
   );
+  test(
+    'a sync that stopped at its limit goes on until nothing waits',
+    () async {
+      final profile = ChatProfile()..network = Completer<SyncView>();
+      final chat = ConversationController(profile, relay);
+      addTearDown(chat.dispose);
+      await chat.start(automatic: false);
+      final seen = <(SyncState, DateTime?)>[];
+      final sync = chat.sync();
+      final first = profile.network!;
+      profile.network = Completer<SyncView>();
+      chat.addListener(() => seen.add((chat.syncState, chat.lastSynced)));
+      first.complete(const SyncView(processedEnvelopes: 500, more: true));
+      await pumpEventQueue();
+      expect(profile.syncs, 2);
+      expect(seen, isNotEmpty);
+      expect(seen.toSet(), {(SyncState.syncing, null)});
+      profile.network!.complete(
+        const SyncView(processedEnvelopes: 1, more: false),
+      );
+      await sync;
+      expect(profile.syncs, 2);
+      expect(chat.syncState, SyncState.synced);
+      expect(chat.lastSynced, isNotNull);
+    },
+  );
+  test('a sync that has begun to read goes on without the focus', () async {
+    final profile = ChatProfile()..network = Completer<SyncView>();
+    final chat = ConversationController(profile, relay);
+    addTearDown(chat.dispose);
+    await chat.start(automatic: false);
+    chat.setActive(true);
+    // The focus goes away between one round and the next.
+    chat.onSnapshot = (_) => chat.setActive(false);
+    final first = profile.network!;
+    profile.network = Completer<SyncView>();
+    first.complete(const SyncView(processedEnvelopes: 500, more: true));
+    await pumpEventQueue();
+    expect((profile.syncs, chat.syncState), (2, SyncState.syncing));
+    profile.network!.complete(
+      const SyncView(processedEnvelopes: 1, more: false),
+    );
+    await pumpEventQueue();
+    expect(profile.syncs, 2);
+    expect((chat.syncing, chat.syncState), (false, SyncState.synced));
+  });
+  test('reading on after a failed round does not say offline', () async {
+    final profile = ChatProfile()..offline = true;
+    final chat = ConversationController(profile, relay);
+    addTearDown(chat.dispose);
+    await chat.start(automatic: false);
+    // Asked for again while the failed round ends.
+    chat.onSnapshot = (_) {
+      chat.onSnapshot = null;
+      profile.network = Completer<SyncView>();
+      unawaited(chat.sync());
+    };
+    final sync = chat.sync();
+    await pumpEventQueue();
+    expect((profile.syncs, chat.syncState), (2, SyncState.offline));
+    final second = profile.network!;
+    profile.network = Completer<SyncView>();
+    second.complete(const SyncView(processedEnvelopes: 500, more: true));
+    await pumpEventQueue();
+    expect((profile.syncs, chat.syncState), (3, SyncState.syncing));
+    expect(chat.networkError, isNull);
+    profile.network!.complete(
+      const SyncView(processedEnvelopes: 1, more: false),
+    );
+    await sync;
+    expect(chat.syncState, SyncState.synced);
+  });
   testWidgets('activity notices sync at once and slow polling (ADR-014)', (
     tester,
   ) async {
@@ -940,7 +1014,9 @@ void main() {
       expect(chat.syncState, SyncState.syncing);
       expect(find.text('No se pudo guardar'), findsOneWidget);
       expect(find.text('Sin conexión'), findsNothing);
-      profile.network!.complete(const SyncView(processedEnvelopes: 0));
+      profile.network!.complete(
+        const SyncView(processedEnvelopes: 0, more: false),
+      );
       profile.network = null;
       await retry;
     }

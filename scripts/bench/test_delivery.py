@@ -21,7 +21,7 @@ class DeliveryTest(RigScenario):
         alice.send("after the copy")
         self.expect(bob.sync().messages == ["after the copy"], "the message did not arrive")
 
-    def test_long_texts_arrive_in_as_many_syncs_as_needed(self):
+    def test_long_texts_arrive_in_one_sync(self):
         alice, bob = self.rig.enroll("alice", "bob")
         alice.start(bob)
         bob.sync()
@@ -30,13 +30,7 @@ class DeliveryTest(RigScenario):
         texts = [f"{number:02}" + "x" * 40_000 for number in range(16)]
         for text in texts:
             alice.send(text)
-
-        received = []
-        while bob.waiting:
-            new = bob.sync().messages
-            if not new:
-                break
-            received += new
+        received = bob.sync().messages
         self.expect(received == texts, f"{len(received)} of {len(texts)} texts arrived")
 
     @pending("an envelope that had already been read is not acknowledged again")
@@ -52,7 +46,6 @@ class DeliveryTest(RigScenario):
         self.assertEqual(bob.sync().messages, [])
         self.expect(bob.waiting == 0, "it waits there until it expires")
 
-    @pending("one sync reads a single page of 50 envelopes")
     def test_a_hundred_and_twenty_pending_messages_arrive_in_one_sync(self):
         alice, bob = self.rig.enroll("alice", "bob")
         alice.start(bob)
@@ -60,8 +53,9 @@ class DeliveryTest(RigScenario):
         texts = [f"message {number}" for number in range(120)]
         for text in texts:
             alice.send(text)
-        received = bob.sync().messages
-        self.expect(received == texts, f"{len(received)} of {len(texts)} arrived")
+        out = bob.sync()
+        self.expect(out.messages == texts, f"{len(out.messages)} of {len(texts)} arrived")
+        self.assertEqual((out.synced, bob.waiting), ((120, 120, 120), 0))
 
     @pending("the first refusal of the relay ends the whole pass")
     def test_a_full_mailbox_does_not_stop_the_messages_of_the_others(self):

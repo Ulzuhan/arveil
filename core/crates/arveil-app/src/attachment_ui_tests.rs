@@ -197,15 +197,19 @@ async fn serve(
             }
             Payload::ManifestGet { .. } => Payload::ManifestLatest { manifest: vec![] },
             Payload::KeyPackagesStatus => Payload::KeyPackagesAvailable { count: 100 },
-            Payload::EnvelopeFetch { .. } => Payload::Envelopes {
-                items: vec![arveil_core::channel::codec::EnvelopeItem {
+            Payload::EnvelopeFetch { cursor, .. } => {
+                let mut items = vec![arveil_core::channel::codec::EnvelopeItem {
                     seq: 5,
                     delivery_id: vec![6; 16],
                     hpke_enc: vec![],
                     ciphertext: vec![],
-                }],
-                next_cursor: 5,
-            },
+                }];
+                items.retain(|item| item.seq > cursor);
+                Payload::Envelopes {
+                    items,
+                    next_cursor: 5,
+                }
+            }
             Payload::EnvelopeAck { delivery_ids, .. } => {
                 let ids = delivery_ids.into_iter().map(|id| id.into_vec());
                 probe.acked.lock().unwrap().extend(ids);
@@ -508,7 +512,17 @@ fn a_file_that_cannot_be_written_waits_without_holding_back_the_messages() {
     let pending = s.delivery.events_of_kind("file-pending").unwrap();
     assert_eq!(pending[0].0, incoming);
 
+    // Neither does losing the connection halfway through the file.
     std::fs::remove_file(&downloads).unwrap();
+    assert!(s.delivery.record_incoming(&mailbox, &[8; 16], 6).unwrap());
+    relay.probe.interrupt_download.store(true, Ordering::SeqCst);
+    let error = f.app.sync(&relay.bootstrap()).unwrap_err();
+    assert!(
+        matches!(error, ApplicationError::Transport { .. }),
+        "{error:?}"
+    );
+    assert_eq!(relay.probe.acked.lock().unwrap()[1..], [vec![8; 16]]);
+
     f.app.sync(&relay.bootstrap()).unwrap();
     assert_eq!(std::fs::read(downloads.join("same.txt")).unwrap(), bytes);
     assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 1);

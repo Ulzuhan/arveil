@@ -4306,9 +4306,12 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   SyncView dco_decode_sync_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 1)
-      throw Exception('unexpected arr length: expect 1 but see ${arr.length}');
-    return SyncView(processedEnvelopes: dco_decode_u_32(arr[0]));
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return SyncView(
+      processedEnvelopes: dco_decode_u_32(arr[0]),
+      more: dco_decode_bool(arr[1]),
+    );
   }
 
   @protected
@@ -5702,7 +5705,8 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   SyncView sse_decode_sync_view(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_processedEnvelopes = sse_decode_u_32(deserializer);
-    return SyncView(processedEnvelopes: var_processedEnvelopes);
+    var var_more = sse_decode_bool(deserializer);
+    return SyncView(processedEnvelopes: var_processedEnvelopes, more: var_more);
   }
 
   @protected
@@ -6953,6 +6957,7 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   void sse_encode_sync_view(SyncView self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self.processedEnvelopes, serializer);
+    sse_encode_bool(self.more, serializer);
   }
 
   @protected

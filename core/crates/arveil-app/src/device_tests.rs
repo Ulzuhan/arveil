@@ -1,5 +1,5 @@
 use super::*;
-use arveil_core::channel::codec::{EnvelopeItem, Frame};
+use arveil_core::channel::codec::Frame;
 use arveil_core::channel::{Channel, Responder, StaticKeypair};
 use arveil_core::identity::{ManifestState, issue_manifest, manifest_identity_unverified};
 use futures_util::SinkExt;
@@ -14,6 +14,16 @@ struct Probe {
     /// What waits in each mailbox.
     queues: Mutex<HashMap<Vec<u8>, Vec<EnvelopeItem>>>,
     last_seq: AtomicU64,
+    /// How many envelopes each fetch asked for.
+    fetches: Mutex<Vec<u16>>,
+    /// How many of the next fetches lose the connection.
+    cut_fetches: AtomicUsize,
+    /// Runs once, when a page has been read and not yet answered.
+    during_fetch: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// How many envelopes each acknowledgement named.
+    acks: Mutex<Vec<usize>>,
+    /// How many fetches came before each envelope sent.
+    fetches_before_put: Mutex<Vec<usize>>,
 }
 
 impl Probe {
@@ -47,6 +57,7 @@ impl Probe {
     }
 
     fn acknowledge(&self, mailbox: &[u8], delivery_ids: &[serde_bytes::ByteBuf]) {
+        self.acks.lock().unwrap().push(delivery_ids.len());
         if let Some(queue) = self.queues.lock().unwrap().get_mut(mailbox) {
             queue.retain(|item| delivery_ids.iter().all(|id| **id != item.delivery_id));
         }
@@ -174,6 +185,8 @@ async fn serve(
                     .lock()
                     .unwrap()
                     .push((delivery_id.clone(), ciphertext.clone()));
+                let fetches = probe.fetches.lock().unwrap().len();
+                probe.fetches_before_put.lock().unwrap().push(fetches);
                 let sealed = envelope::Sealed {
                     enc: hpke_enc,
                     ciphertext,
@@ -196,7 +209,17 @@ async fn serve(
                 limit,
                 ..
             } => {
+                probe.fetches.lock().unwrap().push(limit);
+                let cuts = probe.cut_fetches.load(Ordering::SeqCst);
+                if cuts > 0 {
+                    probe.cut_fetches.store(cuts - 1, Ordering::SeqCst);
+                    return;
+                }
                 let items = probe.page(&mailbox_id, cursor, limit);
+                let during = probe.during_fetch.lock().unwrap().take();
+                if let Some(during) = during {
+                    during();
+                }
                 Payload::Envelopes {
                     next_cursor: items.last().map_or(cursor, |item| item.seq),
                     items,
@@ -212,13 +235,15 @@ async fn serve(
             }
             other => panic!("unexpected test payload: {other:?}"),
         };
-        for bytes in channel
-            .seal(&Frame {
-                id: frame.id,
-                payload: reply,
-            })
-            .unwrap()
-        {
+        // Like a relay that does not limit its pages by size, it closes the
+        // connection when a reply does not fit in a frame.
+        let Ok(sealed) = channel.seal(&Frame {
+            id: frame.id,
+            payload: reply,
+        }) else {
+            return;
+        };
+        for bytes in sealed {
             if ws.send(Message::Binary(bytes.into())).await.is_err() {
                 return;
             }
@@ -782,4 +807,187 @@ fn what_arrives_is_kept_beside_the_events_of_an_earlier_version() {
     assert_eq!(f.events("received"), texts);
     let stored = s.delivery.events_of_kind("received").unwrap();
     assert!(stored.iter().all(|row| row.0.len() == 16), "{stored:?}");
+}
+
+/// Totals of one sync: read, new and acknowledged envelopes, and whether it
+/// stopped with more to read.
+fn totals(result: OperationResult) -> (usize, usize, usize, bool) {
+    let mut found = result
+        .changes
+        .into_iter()
+        .filter_map(|change| match change {
+            StateChange::SyncCompleted {
+                fetched,
+                new,
+                acked,
+                more,
+            } => Some((fetched, new, acked, more)),
+            _ => None,
+        });
+    let totals = found.next().unwrap();
+    assert!(found.next().is_none(), "one sync gave two results");
+    totals
+}
+
+#[test]
+fn one_sync_reads_everything_that_waits() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let texts: Vec<_> = (0..120).map(|n| format!("text {n}").into_bytes()).collect();
+    for text in &texts {
+        f.contact_sends(&relay, "text", text);
+    }
+    let result = f.app.sync(&relay.bootstrap()).unwrap();
+    assert_eq!(totals(result), (120, 120, 120, false));
+    assert!(f.events("received") == texts, "a text is missing");
+    assert!(relay.probe.queues.lock().unwrap()[&vec![3; 16]].is_empty());
+    // The last read, which finds nothing, comes after the last acknowledgement.
+    assert_eq!(*relay.probe.acks.lock().unwrap(), [50, 50, 20]);
+    assert_eq!(*relay.probe.fetches.lock().unwrap(), [50; 4]);
+}
+
+#[test]
+fn what_arrives_during_a_sync_is_read_by_it() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    f.contact_sends(&relay, "text", b"waiting");
+    f.contact_sends(&relay, "text", b"after the read");
+    let mailbox = vec![3; 16];
+    let mut queues = relay.probe.queues.lock().unwrap();
+    let late = queues.get_mut(&mailbox).unwrap().pop().unwrap();
+    drop(queues);
+    let probe = relay.probe.clone();
+    *relay.probe.during_fetch.lock().unwrap() = Some(Box::new(move || {
+        let mut queues = probe.queues.lock().unwrap();
+        queues.get_mut(&mailbox).unwrap().push(late);
+    }));
+    let result = f.app.sync(&relay.bootstrap()).unwrap();
+    let texts: [&[u8]; 2] = [b"waiting", b"after the read"];
+    assert_eq!(f.events("received"), texts);
+    assert_eq!(totals(result), (2, 2, 2, false));
+}
+
+#[test]
+fn what_is_written_during_a_sync_does_not_wait_for_its_end() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    for n in 0..120 {
+        f.contact_sends(&relay, "text", &[n]);
+    }
+    let (app, group) = (f.app.clone(), hex::encode(&f.group));
+    *relay.probe.during_fetch.lock().unwrap() = Some(Box::new(move || {
+        app.queue_message("an answer", &group).unwrap();
+    }));
+    f.app.sync(&relay.bootstrap()).unwrap();
+    assert_eq!(relay.probe.fetches.lock().unwrap().len(), 4);
+    // One for each of the other two devices.
+    assert_eq!(*relay.probe.fetches_before_put.lock().unwrap(), [1, 1]);
+}
+
+#[test]
+fn long_messages_arrive_from_a_relay_that_does_not_limit_its_pages_by_size() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    // Each one fills an envelope of the largest size.
+    let texts: Vec<_> = (0..16).map(|n| vec![n; 64 * 1024]).collect();
+    for text in &texts {
+        f.contact_sends(&relay, "text", text);
+    }
+    let result = f.app.sync(&relay.bootstrap()).unwrap();
+    assert!(f.events("received") == texts, "a text is missing");
+    assert_eq!(totals(result), (16, 16, 16, false));
+    assert_eq!(
+        *relay.probe.fetches.lock().unwrap(),
+        [50, 3, 3, 3, 3, 3, 3, 3]
+    );
+}
+
+#[test]
+fn a_lost_connection_makes_only_the_next_pages_small() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    for n in 0..60 {
+        f.contact_sends(&relay, "text", &[n]);
+    }
+    relay.probe.cut_fetches.store(1, Ordering::SeqCst);
+    let result = f.app.sync(&relay.bootstrap()).unwrap();
+    assert_eq!(totals(result), (60, 60, 60, false));
+    let mut expected = vec![50];
+    expected.extend([3; 17]);
+    expected.extend([50, 50]);
+    assert_eq!(*relay.probe.fetches.lock().unwrap(), expected);
+}
+
+#[test]
+fn a_sync_ends_when_connecting_again_does_not_help() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    f.contact_sends(&relay, "text", b"waiting");
+    relay.probe.cut_fetches.store(2, Ordering::SeqCst);
+    let error = f.app.sync(&relay.bootstrap()).unwrap_err();
+    assert!(
+        matches!(error, ApplicationError::Transport { .. }),
+        "{error:?}"
+    );
+    assert_eq!(*relay.probe.fetches.lock().unwrap(), [50, 3]);
+    f.app.sync(&relay.bootstrap()).unwrap();
+    assert_eq!(f.events("received"), [b"waiting"]);
+}
+
+#[test]
+fn acknowledgements_left_by_earlier_syncs_go_in_groups() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let (s, _) = session(&f.config).unwrap();
+    for n in 0..230 {
+        let id = random_delivery_id().unwrap();
+        assert!(s.delivery.record_incoming(&[3; 16], &id, n).unwrap());
+    }
+    f.contact_sends(&relay, "text", b"waiting");
+    let result = f.app.sync(&relay.bootstrap()).unwrap();
+    assert_eq!(*relay.probe.acks.lock().unwrap(), [100, 100, 30, 1]);
+    assert_eq!(totals(result), (1, 1, 231, false));
+    assert!(s.delivery.unacked(&[3; 16]).unwrap().is_empty());
+}
+
+#[test]
+fn a_sync_that_reaches_its_limit_says_that_more_may_wait() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    for n in 0..MAX_SYNC_ENVELOPES + 1 {
+        f.contact_sends(&relay, "text", &n.to_be_bytes());
+    }
+    let first = f.app.sync(&relay.bootstrap()).unwrap();
+    assert!(first.more());
+    assert_eq!(totals(first), (500, 500, 500, true));
+    let rest = f.app.sync(&relay.bootstrap()).unwrap();
+    assert!(!rest.more());
+    assert_eq!(totals(rest), (1, 1, 1, false));
+    assert_eq!(f.events("received").len(), 501);
+}
+
+#[test]
+fn files_wait_for_the_sync_that_finishes_the_mailbox() {
+    let relay = Relay::new();
+    let mut f = Fixture::new(&relay);
+    // This profile downloads files by itself, as the CLI does, and has one
+    // that it cannot write.
+    f.app.close();
+    f.config = ProfileConfig::encrypted(f.config.dir(), "23".repeat(32)).unwrap();
+    f.app = Application::open(f.config.clone()).unwrap();
+    std::fs::write(f.config.dir().join("downloads"), b"not a folder").unwrap();
+    let (s, _) = session(&f.config).unwrap();
+    s.delivery
+        .record_event(&f.group, &[1; 16], "file-pending", b"a file")
+        .unwrap();
+    for n in 0..MAX_SYNC_ENVELOPES + 1 {
+        f.contact_sends(&relay, "text", &n.to_be_bytes());
+    }
+    assert!(f.app.sync(&relay.bootstrap()).unwrap().more());
+    let error = f.app.sync(&relay.bootstrap()).unwrap_err();
+    assert!(
+        matches!(error, ApplicationError::FileSystem { .. }),
+        "{error:?}"
+    );
+    assert_eq!(f.events("received").len(), 501);
 }

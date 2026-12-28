@@ -1724,15 +1724,19 @@ class SetupView {
 class SyncView {
   final int processedEnvelopes;
 
-  const SyncView({required this.processedEnvelopes});
+  /// It stopped at its limit: more may wait, for another sync to read.
+  final bool more;
+
+  const SyncView({required this.processedEnvelopes, required this.more});
 
   @override
-  int get hashCode => processedEnvelopes.hashCode;
+  int get hashCode => processedEnvelopes.hashCode ^ more.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is SyncView &&
           runtimeType == other.runtimeType &&
-          processedEnvelopes == other.processedEnvelopes;
+          processedEnvelopes == other.processedEnvelopes &&
+          more == other.more;
 }
