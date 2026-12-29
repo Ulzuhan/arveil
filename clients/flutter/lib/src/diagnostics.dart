@@ -77,10 +77,13 @@ abstract final class FailureLog {
 abstract final class MailLog {
   static int _discarded = 0;
   static int _waiting = 0;
+  static int _skipped = 0;
 
   static void record(SyncView result) {
     _discarded += result.rejected;
-    if (!result.more) _waiting = result.waiting;
+    if (result.more) return;
+    _waiting = result.waiting;
+    _skipped = result.skipped;
   }
 
   /// Of no use, since the application opened.
@@ -89,8 +92,11 @@ abstract final class MailLog {
   /// Still at the server in the last whole sync.
   static int get waiting => _waiting;
 
+  /// Conversations that the last whole sync left undone.
+  static int get skipped => _skipped;
+
   @visibleForTesting
-  static void clear() => _discarded = _waiting = 0;
+  static void clear() => _discarded = _waiting = _skipped = 0;
 }
 
 /// A report for whoever helps with a problem: versions, system, language,
@@ -150,6 +156,7 @@ Future<String> diagnosticReport(
     'keys for new groups: ${session.keyPackages?.level.name ?? 'unknown'}',
     'messages discarded: ${MailLog.discarded}',
     'messages waiting: ${MailLog.waiting}',
+    'conversations skipped: ${MailLog.skipped}',
     'recent failures: ${failures.isEmpty ? 'none' : failures.join(', ')}',
     '',
   ].join('\n');

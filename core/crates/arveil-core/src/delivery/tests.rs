@@ -479,3 +479,25 @@ fn refreshing_a_conversation_never_reads_a_whole_table() {
         }
     }
 }
+
+/// What another device said of one is kept with what was read, and nothing
+/// that asks for a mailbox finds it.
+#[test]
+fn what_was_said_of_a_device_is_kept_apart_from_the_mailboxes() {
+    let me = peer("me");
+    let (group, other) = ([1; 32], [2; 32]);
+    let (person, device) = ([5; 32], [3; 32]);
+    me.delivery
+        .record_incoming(&me.mailbox, &[4; 16], 7)
+        .unwrap();
+    let told = |group: &[u8]| me.delivery.was_told(group, &person, &device).unwrap();
+    assert!(!told(&group));
+    for _ in 0..2 {
+        me.delivery.record_told(&group, &person, &device).unwrap();
+    }
+    assert!(told(&group) && !told(&other));
+    // It says nothing of what somebody else has.
+    assert!(!me.delivery.was_told(&group, &[6; 32], &device).unwrap());
+    assert_eq!(me.delivery.unacked(&me.mailbox).unwrap(), [vec![4; 16]]);
+    assert!(me.delivery.unacked(&group).unwrap().is_empty());
+}

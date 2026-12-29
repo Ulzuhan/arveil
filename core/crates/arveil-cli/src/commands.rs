@@ -69,8 +69,11 @@ fn env_seconds(name: &str) -> Option<u64> {
 /// Open the one session a command is allowed: it owns the profile
 /// reservation for as long as it runs.
 pub fn open_session(data_dir: &Path) -> Result<Application, CliError> {
-    Application::open(profile_config(data_dir)?)
-        .map_err(|error| CliError::FileSystem(error.to_string()))
+    open_with(profile_config(data_dir)?)
+}
+
+pub fn open_with(config: ProfileConfig) -> Result<Application, CliError> {
+    Application::open(config).map_err(|error| CliError::FileSystem(error.to_string()))
 }
 
 pub fn open_client(data_dir: &Path) -> Result<Client, CliError> {

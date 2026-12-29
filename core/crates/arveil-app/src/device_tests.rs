@@ -463,8 +463,15 @@ fn revocation_resumes_lost_acks_and_reopen_without_new_manifests_or_mls_changes(
     assert!(f.app.revoke_device(&relay.bootstrap(), &target).is_err());
     let before = f.app.devices().unwrap();
     assert_eq!(before.manifest_sequence, 3);
-    assert_eq!(f.progress().groups_waiting, 0);
+    // No conversation changes until this device knows that the relay has it.
+    assert_eq!(f.progress().groups_waiting, 1);
     assert!(!f.progress().relay_published);
+    assert_eq!(f.progress().notifications_pending, 0);
+    f.reopen();
+    relay.probe.lose_envelope_ack.store(true, Ordering::SeqCst);
+    assert!(f.app.revoke_device(&relay.bootstrap(), &target).is_err());
+    assert_eq!(f.progress().groups_waiting, 0);
+    assert!(f.progress().relay_published);
     assert_eq!(f.progress().notifications_pending, 2);
     let (s, engine) = session(&f.config).unwrap();
     let epoch = engine.load_group(&f.group).unwrap().current_epoch();
@@ -475,11 +482,6 @@ fn revocation_resumes_lost_acks_and_reopen_without_new_manifests_or_mls_changes(
     );
     drop(engine);
     drop(s);
-    f.reopen();
-    relay.probe.lose_envelope_ack.store(true, Ordering::SeqCst);
-    assert!(f.app.revoke_device(&relay.bootstrap(), &target).is_err());
-    assert!(f.progress().relay_published);
-    assert_eq!(f.progress().notifications_pending, 2);
     f.reopen();
     // Normal sync resumes an earlier confirmed revocation.
     f.app.sync(&relay.bootstrap()).unwrap();
@@ -495,12 +497,14 @@ fn revocation_resumes_lost_acks_and_reopen_without_new_manifests_or_mls_changes(
     assert_eq!(manifests.len(), 2);
     assert_eq!(manifests[0], manifests[1]);
     let envelopes = relay.probe.envelopes.lock().unwrap();
-    assert_eq!(envelopes.len(), 3);
+    // The list, the routes and the change, the first one twice.
+    assert_eq!(envelopes.len(), 4);
     assert_eq!(
         envelopes[0], envelopes[1],
         "lost ACK retry changed the sealed bytes/id"
     );
-    assert_ne!(envelopes[1].0, envelopes[2].0);
+    let ids: HashSet<_> = envelopes.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids.len(), 3);
 }
 
 #[test]
@@ -541,17 +545,27 @@ fn group_failure_rolls_back_mls_and_outbox_then_retry_uses_the_latest_manifest()
         let (_, engine) = session(&f.config).unwrap();
         engine.load_group(&f.group).unwrap().current_epoch()
     };
+    relay.refuses(|request| matches!(request, Payload::ManifestPut { .. }).then_some(500));
+    let target = hex::encode(&f.target);
+    assert!(f.app.revoke_device(&relay.bootstrap(), &target).is_err());
+    assert!(!f.progress().relay_published);
+    relay.refuses_nothing();
+    // A later authorized link advances the manifest while revocation is pending.
+    let another = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
+    let public = another.device_pending_new().unwrap().keys.public();
+    let client = open_client(&f.config).unwrap();
+    client.device_authorize(&public, onboarding::now()).unwrap();
+    let latest = client.latest_manifest().unwrap().unwrap();
+    f.reopen();
+
     let conn =
         SharedConn::open_file_keyed(&f.config.dir.join("client.db"), f.config.key()).unwrap();
     conn.lock().execute_batch("CREATE TRIGGER fail_group BEFORE INSERT ON revocation_groups BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
-    assert!(
-        f.app
-            .revoke_device(&relay.bootstrap(), &hex::encode(&f.target))
-            .is_err()
-    );
+    f.app.sync(&relay.bootstrap()).unwrap();
+    // What a conversation cannot do does not keep it from the relay.
+    assert!(f.progress().relay_published);
     assert_eq!(f.progress().groups_waiting, 1);
     assert_eq!(f.progress().notifications_pending, 0);
-    assert!(!f.progress().relay_published);
     {
         let (s, engine) = session(&f.config).unwrap();
         assert_eq!(engine.load_group(&f.group).unwrap().current_epoch(), epoch);
@@ -560,16 +574,9 @@ fn group_failure_rolls_back_mls_and_outbox_then_retry_uses_the_latest_manifest()
     conn.lock()
         .execute_batch("DROP TRIGGER fail_group")
         .unwrap();
-    // A later authorized link advances the manifest while revocation is pending.
-    let another = Client::open(SharedConn::open_in_memory().unwrap()).unwrap();
-    let public = another.device_pending_new().unwrap().keys.public();
-    let client = open_client(&f.config).unwrap();
-    client.device_authorize(&public, onboarding::now()).unwrap();
-    let latest = client.latest_manifest().unwrap().unwrap();
     f.reopen();
     f.app.sync(&relay.bootstrap()).unwrap();
     assert_eq!(f.progress().groups_waiting, 0);
-    assert!(f.progress().relay_published);
     assert_eq!(f.app.devices().unwrap().manifest_sequence, 4);
     assert_eq!(*relay.probe.manifests.lock().unwrap(), vec![latest]);
 }

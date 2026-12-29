@@ -274,11 +274,14 @@ link requires a fresh profile and new device keys.
 The manifest, revoked peer flags and revocation journal commit together.
 A retry reuses the existing revocation; it never signs a new version merely
 because a reply was lost. Each conversation journals its manifest notice
-atomically with MLS state and sealed outbox entries. The designated committer
-removes the leaf locally; other coordinators must apply removal separately
-(the existing CLI `chat remove` remains available). Regular sync resumes
-confirmed revocations, publishes the newest manifest before the outbox and
-reuses sealed bytes and delivery IDs. Sync and revocation share one exclusion;
+atomically with MLS state and sealed outbox entries. At the end of a
+sync that has read the whole mailbox, a device of this person that is the
+designated committer removes every revoked leaf in one commit; a coordinator of
+somebody else must apply the removal separately (the existing CLI `chat remove`
+remains available). Regular sync resumes confirmed revocations, publishes the
+newest manifest before anything else and reuses sealed bytes and delivery IDs.
+A conversation that fails stops neither the publication nor the others; the next
+sync tries it again. Sync and revocation share one exclusion;
 local queries remain available while network work waits.
 
 The UI distinguishes local revocation, relay acceptance, conversations still
@@ -546,11 +549,13 @@ Evidence:
   messages that wait for a group change says so until they can be read.
   Incomplete means that the mailbox was read and the server refused another
   part of the sync; which one goes to the diagnostic report. The Devices page
-  says it too, and `chat sync` then ends with an error. A conversation also
-  names the people with a device whose mailbox is full. When it is one's own,
-  the chat list says to open Arveil on it or revoke it, and leads there from
-  the administration profile. The notices of that list scroll with the chats, and
-  are not shown during a search.
+  says it too, and `chat sync` and `device revoke` then end with an error. They
+  also do when a conversation could not be told of a revocation, or lose the
+  revoked device; the app counts those in the diagnostic report. A conversation
+  also names the people with a device whose mailbox is full. When it is one's
+  own, the chat list says to open Arveil on it or revoke it, and leads there
+  from the administration profile. The notices of that list scroll with the
+  chats, and are not shown during a search.
 
 Evidence:
 
@@ -907,8 +912,9 @@ saves it through the native dialog (`arveil-diagnostic.txt`).
   whether the profile is open, the enrollment stage, whether the device
   manages or is linked, the number of conversations and active devices, the
   kit's state, the level of keys for new groups, how many messages were
-  discarded since the app was opened and how many wait at the server, and the
-  codes of the latest failures.
+  discarded since the app was opened and how many wait at the server, how many
+  conversations the last sync left undone, and the codes of the latest
+  failures.
 - **Failure codes:** kind and operation ("transport:sync"), never the message
   or reason, which may carry paths, addresses or remote text. An operation
   that is not a plain name is recorded as "unknown". The last twenty are kept,

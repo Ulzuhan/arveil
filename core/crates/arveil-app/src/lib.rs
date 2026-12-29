@@ -742,6 +742,17 @@ pub enum StateChange {
         group_id: Vec<u8>,
         removal: RemovalOutcome,
     },
+    /// Who was revoked could not be said there, or taken out. The next sync
+    /// tries again.
+    ConversationSkipped {
+        group_id: Vec<u8>,
+        reason: String,
+    },
+    /// This device is the one to take a revoked device out, but that one made a
+    /// change first, and whoever revoked it has not said whether it counts.
+    RemovalWaits {
+        group_id: Vec<u8>,
+    },
     KeyPackagesReplenished {
         previous: u32,
         published: usize,
@@ -827,7 +838,8 @@ pub enum ManifestSource {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemovalOutcome {
-    Removed { epoch: u64 },
+    /// Once it has read its whole mailbox.
+    LeftToThisDevice,
     LeftToCommitter,
     NotInGroup,
 }
@@ -2035,6 +2047,7 @@ fn command_future(
                 &command,
                 ClientCommand::Sync { .. }
                     | ClientCommand::RevokeDevice { .. }
+                    | ClientCommand::RemoveDevice { .. }
                     | ClientCommand::CheckKeyPackages
                     | ClientCommand::ReplenishKeyPackages
                     | ClientCommand::SetNotificationHint { .. }
@@ -3491,7 +3504,7 @@ async fn run_command(
             group,
         } => run_operation(
             Operation::RemoveDevice,
-            remove(config, &bootstrap, &device_id, group.as_deref()),
+            Box::pin(remove(config, &bootstrap, &device_id, group.as_deref())),
         )
         .await
         .map(CommandOutput::Operation),
@@ -3516,7 +3529,7 @@ async fn run_command(
         .await
         .map(CommandOutput::Operation),
         ClientCommand::Sync { bootstrap } => {
-            run_operation(Operation::Sync, sync(config, &bootstrap))
+            run_operation(Operation::Sync, Box::pin(sync(config, &bootstrap)))
                 .await
                 .map(CommandOutput::Operation)
         }
@@ -3525,7 +3538,7 @@ async fn run_command(
             device_id,
         } => run_operation(
             Operation::RevokeDevice,
-            devices::revoke(config, &bootstrap, &device_id),
+            Box::pin(devices::revoke(config, &bootstrap, &device_id)),
         )
         .await
         .map(CommandOutput::Operation),
@@ -3589,9 +3602,9 @@ async fn onboarding_command<T>(
         })
 }
 
-async fn run_operation(
+async fn run_operation<T>(
     operation: Operation,
-    action: impl Future<Output = Result<(), CliError>>,
+    action: impl Future<Output = Result<T, CliError>>,
 ) -> Result<OperationResult, ApplicationError> {
     run_operation_with_value(operation, action)
         .await
@@ -5287,9 +5300,12 @@ async fn add(
 /// `arveil chat remove --data-dir D <bootstrap> <device-id>` (committer only)
 ///
 /// Removes a leaf whose credential this device knows to be revoked, from a
-/// manifest it verified under that identity's root. A device that is not
-/// revoked is never removed this way: revocation is the authority, the
-/// commit only enacts it.
+/// manifest it verified under that identity's root, and any other such leaf
+/// with it. A device that is not revoked is never removed this way: revocation
+/// is the authority, the commit only enacts it.
+///
+/// It reads the mailbox first, like any other removal, but does not wait for
+/// whoever revoked the device to say if what it changed before counts.
 async fn remove(
     config: &ProfileConfig,
     bootstrap: &str,
@@ -5299,59 +5315,59 @@ async fn remove(
     let b = Bootstrap::parse(bootstrap)?;
     let device_id = hex::decode(device_hex).map_err(domain_error("device id"))?;
     let (s, engine) = session(config)?;
-    let mut conn = connect(config, &s, &b).await?;
-    let conv = select_conversation(&s, group)?;
-    if !conv
-        .peers
-        .iter()
-        .any(|p| p.device_id == device_id && p.revoked)
-    {
+    let group_id = select_conversation(&s, group)?.group_id;
+    let load = || {
+        let group = engine.load_group(&group_id);
+        group.map_err(storage_error("mls load"))
+    };
+    let was_there = roster_device_ids(&load()?).contains(&device_id);
+    // It also sends what an earlier attempt could not.
+    let reading = config.clone().with_manual_attachments();
+    let left = loop {
+        let left = Box::pin(sync(&reading, bootstrap)).await?;
+        if !left.more {
+            break left;
+        }
+    };
+    let mut group = load()?;
+    let members = roster_device_ids(&group);
+    if !members.contains(&device_id) {
+        return if was_there {
+            Ok(())
+        } else {
+            Err(CliError::Domain(
+                "that device holds no leaf in this conversation".into(),
+            ))
+        };
+    }
+    if left.unjudged.contains(&group_id) {
+        let reason = unjudged();
+        return Err(CliError::Domain(format!(
+            "nothing was removed: {reason}; try again"
+        )));
+    }
+    let conv = select_conversation(&s, Some(&hex::encode(&group_id)))?;
+    let known_revoked = |peer: &&Peer| peer.device_id == device_id && peer.revoked;
+    let Some(target) = conv.peers.iter().find(known_revoked) else {
         return Err(CliError::Domain(
             "that device is not known to be revoked here; a verified manifest must say so first"
                 .into(),
         ));
-    }
-    let mut group = engine
-        .load_group(&conv.group_id)
-        .map_err(storage_error("mls load"))?;
-    let index = group
-        .roster()
-        .members()
-        .into_iter()
-        .find(|m| {
-            m.signing_identity
-                .credential
-                .as_basic()
-                .map(|c| c.identifier == device_id)
-                .unwrap_or(false)
-        })
-        .map(|m| m.index)
-        .ok_or_else(|| CliError::Domain("that device holds no leaf in this conversation".into()))?;
-
-    let commit = group
-        .commit_builder()
-        .remove_member(index)
-        .map_err(domain_error("mls remove"))?
-        .build()
-        .map_err(domain_error("mls commit"))?;
-    group
-        .apply_pending_commit()
-        .map_err(protocol_error("mls apply"))?;
-    let bytes = commit
-        .commit_message
-        .to_bytes()
-        .map_err(protocol_error("commit"))?;
-    s.client.unit_of_work(|| {
-        group
-            .write_to_storage()
-            .map_err(storage_error("mls persist"))?;
-        enqueue_for_all(&s, &conv.peers, None, &bytes)
-    })?;
-    record_change(StateChange::DeviceRemoved {
-        device_id: device_id.clone(),
-        leaf: index,
-        epoch: group.current_epoch(),
+    };
+    // The others go with it only if their lists still say so.
+    let mut others = conv.clone();
+    others.peers.retain(|peer| {
+        peer.revoked && peer.device_id != device_id && members.contains(&peer.device_id)
     });
+    let mut others: Vec<_> = devices_of([others]).collect();
+    others.push((s.identity_id.clone(), s.device.credential_hash.clone()));
+    let mut conn = connect(config, &s, &b).await?;
+    let mut sure = HashSet::new();
+    match refresh_manifests(&s, &mut conn, &others, &mut sure).await {
+        Err(error) if !sync_goes_on(&error) => return Err(error),
+        _ => sure.insert(target.identity.clone()),
+    };
+    devices::take_out_revoked(&s, &mut group, &conv, &sure, true)?;
     publish_pending(config, &s, &mut conn).await?;
     conn.close().await;
     Ok(())
@@ -5548,7 +5564,7 @@ fn handle_mls<C: MlsConfig>(
                     peers: Vec::new(),
                 })
                 .map_err(storage_error("conversation"))?;
-            // Until its roster names who started it (ADR-012 §4).
+            // Until the roster of whoever started it arrives (ADR-012 §4).
             s.client
                 .request_open(group.group_id())
                 .map_err(storage_error("request"))?;
@@ -5581,7 +5597,11 @@ fn handle_mls<C: MlsConfig>(
                     classify_join(JoinError::GroupIdLength(gid.len()))
                 }
                 MlsError::GroupNotFound => Failure::Wait(WaitReason::UnknownGroup),
-                error => Failure::Local(storage_error("mls load")(error)),
+                error if receive::is_local(&error) => {
+                    Failure::Local(storage_error("mls load")(error))
+                }
+                // It concerns no other conversation.
+                _ => Failure::Wait(WaitReason::Unusable),
             })?;
             let message_epoch = msg.epoch();
             let made_by = claimed_committer(&msg);
@@ -5597,7 +5617,7 @@ fn handle_mls<C: MlsConfig>(
                         message_epoch,
                         group_epoch: group.current_epoch(),
                         own_leaf: group.current_member_index(),
-                        manifests_fresh: lists_checked(s, &gid, checked)?,
+                        manifests_fresh: lists_checked(s, &group, checked)?,
                         divided: match made_by {
                             Some(leaf) => branch::was_left(s, &group, leaf)?,
                             None => false,
@@ -5615,6 +5635,7 @@ fn handle_mls<C: MlsConfig>(
                     match ev.kind.as_str() {
                         "roster" => {
                             let text = String::from_utf8_lossy(&ev.body);
+                            let members = roster_device_ids(&group);
                             let mut peers = Vec::new();
                             for line in text.lines() {
                                 // One route this device cannot use does not
@@ -5623,8 +5644,11 @@ fn handle_mls<C: MlsConfig>(
                                     continue;
                                 };
                                 // Own other devices are peers; only this
-                                // device itself is left out.
-                                if r.device_id != s.device.keys.device_id {
+                                // device itself is left out. Nobody can say
+                                // whose a device is before it is a member.
+                                if r.device_id != s.device.keys.device_id
+                                    && members.contains(&r.device_id)
+                                {
                                     peers.push(peer_from_route(&r));
                                 }
                             }
@@ -5636,9 +5660,26 @@ fn handle_mls<C: MlsConfig>(
                                     peers: peers.clone(),
                                 })
                                 .map_err(classify_client("roster", RejectReason::Content))?;
-                            let sender = event_sender(s, &group, &gid, app.sender_index)?
-                                .and_then(|sender| sender.identity_id);
-                            requests::classify(s, &gid, sender.as_deref(), &peers)?;
+                            // Whoever invited this device comes first there,
+                            // but for the devices that it added at once, all of
+                            // one person. The routes also come from others, and
+                            // another device of the same person is as good.
+                            let whose = |leaf| {
+                                let device = event_sender(s, &group, &gid, leaf);
+                                device.map(|device| device.and_then(|d| d.identity_id))
+                            };
+                            let sender = whose(app.sender_index)?;
+                            let mut invited = true;
+                            for member in group.roster().members_iter() {
+                                if member.index < app.sender_index {
+                                    let first = whose(member.index)?;
+                                    invited &=
+                                        first.as_ref() == Some(&s.identity_id) || first == sender;
+                                }
+                            }
+                            if invited {
+                                requests::classify(s, &gid, sender.as_deref(), &peers)?;
+                            }
                             Ok(StateChange::RosterUpdated {
                                 group_id: gid,
                                 peers: n,
@@ -5668,6 +5709,7 @@ fn handle_mls<C: MlsConfig>(
                                     got,
                                     ..
                                 })) => {
+                                    hear(s, &group, app.sender_index, &ev.body)?;
                                     return Ok(StateChange::MlsMessageProcessed {
                                         group_id: gid,
                                         description: format!("manifest {got} already superseded"),
@@ -5676,6 +5718,7 @@ fn handle_mls<C: MlsConfig>(
                                 accepted => accepted
                                     .map_err(classify_client("manifest", RejectReason::Manifest))?,
                             };
+                            hear(s, &group, app.sender_index, &ev.body)?;
                             if !change.is_empty() {
                                 // Inside the receive unit: the notices commit
                                 // with the manifest.
@@ -5746,11 +5789,19 @@ fn handle_mls<C: MlsConfig>(
                         }),
                     }
                 }
-                ReceivedMessage::Commit(c) => Ok(StateChange::CommitApplied {
-                    group_id: gid,
-                    committer: c.committer,
-                    epoch: group.current_epoch(),
-                }),
+                ReceivedMessage::Commit(c) => {
+                    // What this device said of whoever it revoked was before
+                    // this change, as if it did not count.
+                    for member in roster_device_ids(&group).iter().filter(|_| followed) {
+                        let forgotten = s.client.revocation_group_forget(member, &gid);
+                        forgotten.map_err(storage_error("revocation journal"))?;
+                    }
+                    Ok(StateChange::CommitApplied {
+                        group_id: gid,
+                        committer: c.committer,
+                        epoch: group.current_epoch(),
+                    })
+                }
                 // Undone with the rest: nothing else changes a conversation.
                 _ => Err(Failure::Reject(RejectReason::Policy(
                     "neither a message nor a change".into(),
@@ -5763,22 +5814,54 @@ fn handle_mls<C: MlsConfig>(
     }
 }
 
-/// Whether this device has the newest device lists of everybody in a
-/// conversation, as far as the relay said in this sync.
-fn lists_checked(
+/// Keep which devices a list, already verified, says in a conversation that are
+/// revoked, if whoever sent it is another device of the same person and is not
+/// revoked. Anybody else can repeat a list.
+///
+/// Also those that are not members: the change that adds one may be waiting,
+/// and the list is read only once.
+fn hear<C: MlsConfig>(
     s: &Session,
-    group_id: &[u8],
+    group: &Group<C>,
+    sender: u32,
+    list: &[u8],
+) -> Result<(), CliError> {
+    let gid = group.group_id();
+    let Some(list) = arveil_core::identity::manifest_unverified(list) else {
+        return Ok(());
+    };
+    let sender = event_sender(s, group, gid, sender)?;
+    let sender = sender.filter(|sender| sender.identity_id.as_ref() == Some(&list.identity_id));
+    let Some(device) = sender.and_then(|sender| sender.device_id) else {
+        return Ok(());
+    };
+    let revoked = s.client.leaf_revoked(gid, &device);
+    if revoked.map_err(storage_error("revocations"))? {
+        return Ok(());
+    }
+    for hash in &list.revoked_credential_hashes {
+        let kept = s.delivery.record_told(gid, &list.identity_id, hash);
+        kept.map_err(storage_error("revocations"))?;
+    }
+    Ok(())
+}
+
+/// Whether this device has the newest device lists of everybody in a
+/// conversation, as far as the relay said in this sync. Those of whoever is no
+/// longer there do not matter.
+fn lists_checked<C: MlsConfig>(
+    s: &Session,
+    group: &Group<C>,
     checked: &HashSet<Vec<u8>>,
 ) -> Result<bool, CliError> {
     let conversation = s
         .client
-        .conversation(group_id)
+        .conversation(group.group_id())
         .map_err(storage_error("conversation"))?;
+    let members = roster_device_ids(group);
+    let done = |p: &Peer| checked.contains(&p.identity) || !members.contains(&p.device_id);
     Ok(checked.contains(&s.identity_id)
-        && conversation.is_some_and(|conversation| {
-            let mut peers = conversation.peers.iter();
-            !conversation.peers.is_empty() && peers.all(|peer| checked.contains(&peer.identity))
-        }))
+        && conversation.is_some_and(|c| !c.peers.is_empty() && c.peers.iter().all(done)))
 }
 
 /// Envelopes asked for at once.
@@ -5935,9 +6018,36 @@ struct MailReceiver<'a, C: MlsConfig> {
     /// The changes by revoked devices that count, and those that come between
     /// them, by delivery id.
     followed: HashSet<Vec<u8>>,
+    /// The revoked devices whose changes may count yet, by conversation.
+    undecided: HashMap<Vec<u8>, Undecided>,
     /// The epoch of the conversations for which something waits, so that a page
     /// does not load them for each message of a later epoch or that is refused.
     epochs: HashMap<Vec<u8>, u64>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Undecided {
+    /// Without the lists of everybody, nobody's word can be believed.
+    WithoutLists,
+    By(Vec<Vec<u8>>),
+}
+
+fn unjudged() -> CliError {
+    CliError::Domain(
+        "a revoked device changed this conversation before, and the device lists of its members \
+         could not be checked"
+            .into(),
+    )
+}
+
+/// What a sync leaves for another one.
+#[derive(Default)]
+struct Left {
+    /// There may be more to read.
+    more: bool,
+    /// The conversations where a change by a revoked device waits, and the
+    /// lists that say if it counts could not be checked.
+    unjudged: HashSet<Vec<u8>>,
 }
 
 impl<C: MlsConfig> MailReceiver<'_, C> {
@@ -5965,16 +6075,20 @@ impl<C: MlsConfig> MailReceiver<'_, C> {
             .map_err(storage_error("inbox"))
     }
 
-    /// The epoch of a conversation, if this device is in it.
+    /// A conversation, if this device is in it and can use it.
+    fn load(&self, group: &[u8]) -> Result<Option<Group<C>>, CliError> {
+        match self.engine.load_group(group) {
+            Ok(group) => Ok(Some(group)),
+            Err(error) if receive::is_local(&error) => Err(storage_error("mls load")(error)),
+            Err(_) => Ok(None),
+        }
+    }
+
     fn epoch(&self, group: &[u8]) -> Result<Option<u64>, CliError> {
         if let Some(epoch) = self.epochs.get(group) {
             return Ok(Some(*epoch));
         }
-        match self.engine.load_group(group) {
-            Ok(group) => Ok(Some(group.current_epoch())),
-            Err(MlsError::GroupNotFound) => Ok(None),
-            Err(error) => Err(storage_error("mls load")(error)),
-        }
+        Ok(self.load(group)?.map(|group| group.current_epoch()))
     }
 
     /// The devices of a conversation that this one has learned of after asking
@@ -5992,6 +6106,47 @@ impl<C: MlsConfig> MailReceiver<'_, C> {
         Ok(devices)
     }
 
+    /// Whether this device has the newest lists of everybody in a conversation:
+    /// who is revoked there may still change otherwise.
+    fn knows_everybody(&self, group: &[u8]) -> Result<bool, CliError> {
+        let Some(there) = self.load(group)? else {
+            return Ok(false);
+        };
+        Ok(lists_checked(self.s, &there, &self.checked)? && self.not_asked(group)?.is_empty())
+    }
+
+    /// Whether a change by a revoked device may count yet, once the mailbox is
+    /// read. Whoever revoked it says so in the conversation, and that counts as
+    /// its word for the change if it had followed it: from then on, that is
+    /// known. If it was this device, that is known already.
+    fn may_count_yet(&self, conversation: &Conversation) -> Result<bool, CliError> {
+        let s = self.s;
+        let authors = match self.undecided.get(&conversation.group_id) {
+            None => return Ok(false),
+            Some(Undecided::WithoutLists) => return Err(unjudged()),
+            Some(Undecided::By(authors)) => authors,
+        };
+        let revocations = s.client.revocations();
+        let revocations = revocations.map_err(storage_error("revocations"))?;
+        let own = s.client.own_devices().map_err(storage_error("devices"))?;
+        let own = own.iter();
+        let own = own.map(|d| (&d.device_id, &s.identity_id, &d.credential_hash));
+        let peers = conversation.peers.iter();
+        let peers = peers.map(|p| (&p.device_id, &p.identity, &p.credential_hash));
+        let known: Vec<_> = own.chain(peers).collect();
+        for author in authors {
+            let mut said = revocations.iter().any(|r| r.device_id == *author);
+            for (_, identity, hash) in known.iter().filter(|(device, ..)| *device == author) {
+                let told = s.delivery.was_told(&conversation.group_id, identity, hash);
+                said |= told.map_err(storage_error("revocations"))?;
+            }
+            if !said {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Those of the conversation whose change stopped the page.
     fn new_devices(&self, held: &Held) -> Result<Vec<Device>, CliError> {
         let mut waiting = held.waiting().map(|(_, waiting)| waiting);
@@ -6002,8 +6157,9 @@ impl<C: MlsConfig> MailReceiver<'_, C> {
     /// The only other person in a conversation, if every device in it but this
     /// one is known to be theirs.
     fn only_other(&self, gid: &[u8]) -> Result<Option<Vec<u8>>, CliError> {
-        let group = self.engine.load_group(gid);
-        let group = group.map_err(storage_error("mls load"))?;
+        let Some(group) = self.load(gid)? else {
+            return Ok(None);
+        };
         let mut people = HashSet::new();
         for member in group.roster().members_iter() {
             if member.index != group.current_member_index() {
@@ -6096,6 +6252,7 @@ impl<C: MlsConfig> Receiver for MailReceiver<'_, C> {
                 } = &change
                 {
                     self.epochs.insert(group_id.clone(), *epoch);
+                    self.undecided.remove(group_id);
                 }
                 Verdict::Applied(change)
             }
@@ -6140,16 +6297,20 @@ impl<C: MlsConfig> Receiver for MailReceiver<'_, C> {
         waiting: &[&EnvelopeItem],
     ) -> Result<Vec<Vec<u8>>, CliError> {
         // Those whose word counts could be revoked too.
-        if !lists_checked(self.s, group, &self.checked)? || !self.not_asked(group)?.is_empty() {
+        if !self.knows_everybody(group)? {
+            let group = group.to_vec();
+            self.undecided.insert(group, Undecided::WithoutLists);
             return Ok(Vec::new());
         }
         let messages = waiting.iter();
         let messages =
             messages.filter_map(|item| Some((&*item.delivery_id, self.open(item).ok()?)));
         let messages: Vec<_> = messages.collect();
-        let changes = branch::to_follow(self.s, self.engine, group, &messages)?;
-        self.followed.extend(changes.iter().cloned());
-        Ok(changes)
+        let search = branch::to_follow(self.s, self.engine, group, &messages)?;
+        let undecided = Undecided::By(search.undecided);
+        self.undecided.insert(group.to_vec(), undecided);
+        self.followed.extend(search.follow.iter().cloned());
+        Ok(search.follow)
     }
 }
 
@@ -6228,22 +6389,30 @@ fn step(step: SyncStep, outcome: Result<(), CliError>) -> Result<(), CliError> {
 }
 
 /// `arveil chat sync --data-dir D <bootstrap>`
-async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
+async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<Left, CliError> {
     let b = Bootstrap::parse(bootstrap)?;
     let (s, engine) = session(config)?;
+    let mut conn = connect(config, &s, &b).await?;
+    step(SyncStep::Revocations, devices::publish(&s, &mut conn).await)?;
+    exchange(config, &s, &engine, &b, conn).await
+}
+
+/// Send what waits here and read what waits at the relay, which already knows
+/// which devices this one revoked, or refused to.
+async fn exchange<C: MlsConfig>(
+    config: &ProfileConfig,
+    s: &Session,
+    engine: &Engine<C>,
+    b: &Bootstrap,
+    mut conn: Connection,
+) -> Result<Left, CliError> {
     let m = s
         .client
         .mailbox_own()
         .map_err(storage_error("mailbox"))?
         .ok_or_else(|| CliError::Domain("no mailbox".into()))?;
-
-    // What cannot be done yet is tried again at the end, when this device has
-    // read the newest manifests and its mailbox.
-    let _ = devices::prepare(config);
-    let mut conn = connect(config, &s, &b).await?;
-    step(SyncStep::Revocations, devices::publish(&s, &mut conn).await)?;
     let mut outgoing = Outgoing::default();
-    let sent = outgoing.publish(config, &s, &mut conn).await;
+    let sent = outgoing.publish(config, s, &mut conn).await;
     if outgoing.accepted > 0 {
         record_change(StateChange::EnvelopesPublished {
             count: outgoing.accepted,
@@ -6260,41 +6429,56 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
     // acceptable once this device has verified the manifest that
     // revoked it. Without the lists, such a change waits.
     let mut checked = HashSet::new();
-    let known = known_devices(&s)?;
+    let known = known_devices(s)?;
     step(
         SyncStep::DeviceLists,
-        refresh_manifests(&s, &mut conn, &known, &mut checked).await,
+        refresh_manifests(s, &mut conn, &known, &mut checked).await,
     )?;
     step(
         SyncStep::KeyPackages,
-        replenish_key_packages(&s, &mut conn).await,
+        replenish_key_packages(s, &mut conn).await,
     )?;
     let mut receiver = MailReceiver {
-        s: &s,
-        engine: &engine,
+        s,
+        engine,
         mailbox: &m,
         checked,
         asked: known.into_iter().collect(),
         followed: HashSet::new(),
+        undecided: HashMap::new(),
         epochs: HashMap::new(),
     };
-    let mail = read_mailbox(config, &s, &b, &mut conn, &mut receiver, &mut outgoing).await?;
+    let mail = read_mailbox(config, s, b, &mut conn, &mut receiver, &mut outgoing).await;
+    // Whatever became of the reading, the conversations hear who was revoked.
+    let read_whole = mail.as_ref().is_ok_and(|mail| !mail.more);
+    let settled = devices::settle(&receiver, read_whole);
+    let mail = mail?;
+    settled?;
+    let undecided = receiver.undecided.into_iter();
+    let unjudged = undecided.filter(|(_, why)| *why == Undecided::WithoutLists);
+    let left = Left {
+        more: mail.more,
+        unjudged: unjudged.map(|(group, _)| group).collect(),
+    };
+    // Nobody writes in a conversation until that change arrives. What follows
+    // may take long, and the end of the sync says what is refused.
+    let _ = outgoing.publish(config, s, &mut conn).await;
     // An in-person code is believed once its sender binds to a signed
     // credential; a network failure here waits for the next sync.
-    let _ = requests::settle_in_person(&s, &engine, &mut conn).await;
-    let _ = invitations::settle(&s, &engine, &mut conn).await;
+    let _ = requests::settle_in_person(s, engine, &mut conn).await;
+    let _ = invitations::settle(s, engine, &mut conn).await;
     // Files wait for the sync that finishes the mailbox. One that this device
     // cannot write stays pending, and is reported at the end.
     let downloaded = if config.manual_attachments || mail.more {
         Ok(())
     } else {
-        download_pending(&s, &mut conn, config).await
+        download_pending(s, &mut conn, config).await
     };
     if downloaded
         .as_ref()
         .is_err_and(|error| !matches!(error.kind(), FailureKind::NoSpace | FailureKind::FileSystem))
     {
-        return downloaded;
+        return downloaded.map(|()| left);
     }
     record_change(StateChange::SyncCompleted {
         fetched: mail.fetched,
@@ -6302,8 +6486,7 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
         acked: mail.acked,
         more: mail.more,
     });
-    devices::prepare(config)?;
-    let sent = outgoing.publish(config, &s, &mut conn).await;
+    let sent = outgoing.publish(config, s, &mut conn).await;
     // A full mailbox is the affair of its device. Any other refusal is not.
     let refused = outgoing
         .blocked
@@ -6314,9 +6497,9 @@ async fn sync(config: &ProfileConfig, bootstrap: &str) -> Result<(), CliError> {
         None => Ok(()),
     });
     step(SyncStep::Messages, sent)?;
-    outgoing.report(&s)?;
+    outgoing.report(s)?;
     conn.close().await;
-    downloaded
+    downloaded.map(|()| left)
 }
 
 /// The identity of a device and the hash of its credential, which is how a list
@@ -6346,8 +6529,9 @@ fn known_devices(s: &Session) -> Result<Vec<Device>, CliError> {
 ///
 /// Adds to `checked` the identities whose newest list this device now has, as
 /// far as the relay says. An older list counts, since that of this device is
-/// newer, and so does none at all; one that the relay refuses to give, or that
-/// is not valid, does not.
+/// newer, and so does none at all. So does one that contradicts it, which only
+/// whoever signed both can cause: no newer one can be believed. One that the
+/// relay refuses to give, or that is not valid, does not.
 async fn refresh_manifests(
     s: &Session,
     conn: &mut Connection,
@@ -6419,11 +6603,15 @@ async fn refresh_manifests(
                     identity_id: id.clone(),
                     reason: error.to_string(),
                 });
-                let older = matches!(
+                let nothing_newer = matches!(
                     error,
-                    ClientError::Identity(IdentityError::ManifestRollback { .. })
+                    ClientError::Identity(
+                        IdentityError::ManifestRollback { .. }
+                            | IdentityError::ManifestConflict(_)
+                            | IdentityError::ChainBroken
+                    )
                 );
-                if older {
+                if nothing_newer {
                     checked.insert(id);
                 }
             }
@@ -7437,7 +7625,7 @@ mod tests {
             // This is the boundary immediately after the atomic send
             // unit commits and immediately before publication.
             record_message(receipt.clone(), 7);
-            Err(CliError::Transport("publication failed".into()))
+            Err::<(), _>(CliError::Transport("publication failed".into()))
         })
         .await
         .expect_err("publication must fail");

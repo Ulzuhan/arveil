@@ -53,16 +53,14 @@ class DevicesTest(RigScenario):
             person.sync()
         self.rig.recover(bob, "bob-again")
         between(phone)
-        phone.revoke(laptop, ok=None)
+        phone.revoke(laptop)
         paused = self.paused(phone, carol)
         self.expect(not paused, paused)
         self.expect(not laptop.sync(ok=None).ok, "the relay still serves the retired device")
 
-    @pending("a group change removes only one of the retired devices")
     def test_losing_two_devices_does_not_stop_the_rest(self):
         self.lose_two_devices(between=lambda phone: phone.sync())
 
-    @pending("a group change removes only one of the retired devices")
     def test_losing_two_devices_at_once_does_not_stop_the_rest(self):
         # The phone learns that bob lost his when it has to remove the laptop.
         self.lose_two_devices(between=lambda phone: None)
@@ -150,10 +148,9 @@ class DevicesTest(RigScenario):
         paused = self.paused(bob, dave, carol)
         self.expect(not paused, paused)
 
-    @pending("a group change removes only one of the retired devices")
     def test_whoever_was_away_is_not_stuck_when_nobody_else_is_left(self):
         phone, bob, dave = self.retire_and_lose()
-        bob.remove(phone, ok=None)
+        bob.remove(phone)
         paused = self.paused(bob)
         self.expect(not paused, paused)
 
@@ -182,6 +179,140 @@ class DevicesTest(RigScenario):
         paused = self.paused(bob, carol, dave)
         self.expect(not paused, paused)
 
+    def wait_for_whoever_retired_it(self, linked):
+        """The tablet has to take out the laptop, which the phone retires. The
+        phone may have linked another device since."""
+        phone, bob, dave = self.rig.enroll("phone", "bob", "dave")
+        laptop, tablet = (self.rig.link(phone, name) for name in ("laptop", "tablet"))
+        laptop.start(tablet, phone, bob)
+        for person in (tablet, phone, bob):
+            person.sync()
+        # The tablet, which is next to make changes, is off when the laptop
+        # makes its last one, and the others go on there without a word. With
+        # another device linked, nobody reads that change before the laptop is
+        # retired, and only the list of the phone says that it does not count.
+        laptop.add(dave)
+        went_on = () if linked else (dave, phone, bob)
+        for person in went_on:
+            person.sync()
+
+        def published(_):
+            return phone.query("SELECT 1 FROM device_revocations WHERE relay_published = 1")
+
+        # The relay knows, and the phone has not said it in the conversation.
+        self.rig.cut_when(published, phone, "device", "revoke", RELAY, laptop.device)
+        output = tablet.sync()
+        self.expect("waiting: conversation" in output.text, output.shown)
+        phone.sync()
+        if linked:
+            self.rig.link(phone, "desktop")
+        paused = self.paused(tablet, *(went_on or (phone, bob)))
+        self.expect(not paused, paused)
+
+    def test_a_device_waits_for_whoever_retired_another_one(self):
+        self.wait_for_whoever_retired_it(linked=False)
+
+    def test_a_device_waits_for_whoever_retired_another_one_and_linked_a_third(self):
+        self.wait_for_whoever_retired_it(linked=True)
+
+    def leave_the_files(self, by_hand):
+        """Retiring a device, or taking it out of a conversation, reads the
+        mailbox and leaves its files for the next sync."""
+        phone, bob, carol = self.rig.enroll("phone", "bob", "carol")
+        laptop, tablet = (self.rig.link(phone, name) for name in ("laptop", "tablet"))
+        laptop.start(bob, phone, carol, tablet)
+        for person in (bob, phone, carol, tablet):
+            person.sync()
+        document = self.rig.directory / "document.txt"
+        document.write_text("one")
+        carol.run("chat", "send-file", RELAY, document)
+        if by_hand:
+            phone.revoke(laptop)
+        who = bob if by_hand else phone
+        output = who.remove(laptop) if by_hand else who.revoke(laptop)
+        self.expect("file: document.txt (3 bytes) announced" in output.text, output.shown)
+        self.expect("saved to" not in output.text, output.shown)
+        output = who.sync()
+        self.expect("file: document.txt saved to" in output.text, output.shown)
+
+    def test_retiring_a_device_downloads_no_files(self):
+        self.leave_the_files(by_hand=False)
+
+    def test_taking_a_device_out_by_hand_downloads_no_files(self):
+        self.leave_the_files(by_hand=True)
+
+    def test_a_conversation_that_cannot_be_read_does_not_keep_a_device_from_being_retired(self):
+        phone, bob = self.rig.enroll("phone", "bob")
+        laptop = self.rig.link(phone, "laptop")
+        damaged, group = phone.start(bob), phone.start(bob, laptop)
+        bob.sync(), laptop.sync()
+        phone.change("UPDATE mls_group_state SET data = substr(data, 1, 40) WHERE group_id = ?", bytes.fromhex(damaged))
+        # More than one sync reads.
+        self.rig.relay.fill(phone.mailbox, 600)
+        output = phone.revoke(laptop, ok=None)
+        self.expect(not output.ok and "incomplete: conversation" in output.text, output.shown)
+        self.expect(phone.waiting == 0, output.shown)
+        self.expect(not laptop.sync(ok=None).ok, "the relay still serves the retired device")
+        paused = self.paused(bob, group=group)
+        self.expect(not paused, paused)
+
+    def test_a_device_that_was_away_follows_who_took_out_the_retired_one(self):
+        desktop, bob = self.rig.enroll("desktop", "bob")
+        laptop, old, tablet, phone = (self.rig.link(desktop, name) for name in ("laptop", "old", "tablet", "phone"))
+        laptop.start(old, tablet, bob)
+        for person in (old, tablet, bob):
+            person.sync()
+        desktop.revoke(old)
+        for person in (laptop, tablet, bob):
+            person.sync()
+        # The new phone takes the place of the old one, before the tablet.
+        laptop.add(phone)
+        phone.sync(), bob.sync()
+        desktop.revoke(laptop)
+        phone.sync(), bob.sync(), tablet.sync()
+        bob.send("still here")
+        paused = self.paused(tablet, phone, bob)
+        self.expect(not paused, paused)
+
+    def test_any_device_of_a_person_takes_out_the_retired_one(self):
+        phone, bob = self.rig.enroll("phone", "bob")
+        laptop, tablet = (self.rig.link(phone, name) for name in ("laptop", "tablet"))
+        # The phone, which retires the tablet, is not in the conversation.
+        tablet.start(laptop, bob)
+        laptop.sync(), bob.sync()
+        phone.revoke(tablet)
+        paused = self.paused(laptop, bob)
+        self.expect(not paused, paused)
+
+    def lose_before_the_routes(self, last):
+        """The phone retires the laptop, which was lost before it sent the last
+        envelope of a new conversation: the one with the routes, for `last`."""
+        phone, bob, carol = self.rig.enroll("phone", "bob", "carol")
+        laptop = self.rig.link(phone, "laptop")
+        laptop.start(bob, phone, carol)
+        people = {person.name: person for person in (phone, bob, carol)}
+        last = people[last]
+        with self.rig.relay.edit() as db:
+            db.execute("DELETE FROM queued_envelopes WHERE seq = (SELECT max(seq) FROM queued_envelopes"
+                       " WHERE mailbox_id = ?1) AND mailbox_id = ?1", (last.mailbox,))
+        self.assertEqual(last.waiting, 1)
+        for person in people.values():
+            if person is not last:
+                person.sync()
+        phone.revoke(laptop)
+        for person in people.values():
+            person.sync()
+        # Bob is next to make changes.
+        bob.remove(laptop)
+        paused = self.paused(phone, bob, carol)
+        self.expect(not paused, paused)
+
+    def test_somebody_who_never_heard_who_the_others_are_goes_on(self):
+        self.lose_before_the_routes("carol")
+
+    def test_whoever_is_next_and_never_heard_who_the_others_are_takes_out_the_retired_one(self):
+        self.lose_before_the_routes("bob")
+
     def test_a_wrong_mark_goes_away_with_the_next_sync(self):
         alice, phone = self.rig.enroll("alice", "phone")
         laptop = self.rig.link(phone, "laptop")
@@ -189,10 +320,9 @@ class DevicesTest(RigScenario):
         phone.sync()
         # The phone takes Alice's device, which coordinates, for a retired one.
         phone.change("UPDATE peers SET revoked = 1 WHERE device_id = ?", bytes.fromhex(alice.device))
-        refused = phone.revoke(laptop, ok=None)
-        self.assertIn("revoked leaf 0", refused.text)
-        output = phone.sync(ok=None)
+        output = phone.revoke(laptop, ok=None)
         self.expect(output.ok, output.shown)
+        self.expect("removal left to the committer" in output.text, output.shown)
         self.expect(not laptop.sync(ok=None).ok, "the relay still serves the retired device")
         alice.sync()
         alice.remove(laptop)

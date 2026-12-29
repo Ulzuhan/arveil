@@ -149,7 +149,7 @@ Future<void> main() async {
     await tap(find.byKey(const Key('confirm-device-revocation')));
     await until(
       () => find
-          .text('Pendiente de publicar la revocación en el relay')
+          .text('Pendiente de publicar la revocación en el servidor')
           .evaluate()
           .isNotEmpty,
     );
@@ -158,8 +158,8 @@ Future<void> main() async {
     );
     expect(pending.revoked, isTrue);
     expect(pending.revocation!.relayPublished, isFalse);
-    expect(pending.revocation!.groupsWaiting, 0);
-    expect(pending.revocation!.notificationsPending, 2);
+    expect(pending.revocation!.groupsWaiting, 1);
+    expect(pending.revocation!.notificationsPending, 0);
     final sequence = (await admin.devices()).manifestSequence;
     await tester.pumpWidget(const SizedBox());
     await admin.close();
@@ -170,7 +170,10 @@ Future<void> main() async {
     await page(admin);
     await tap(find.byKey(const Key('sync-devices')));
     await until(
-      () => find.text('Revocación aceptada por el relay').evaluate().isNotEmpty,
+      () => find
+          .text('Revocación aceptada por el servidor')
+          .evaluate()
+          .isNotEmpty,
     );
     final done = (await admin.devices()).devices
         .firstWhere((d) => d.deviceId == target)

@@ -4,6 +4,9 @@ use super::*;
 use crate::receive::tests::GIVES_UP;
 use arveil_core::delivery::{OUT_OF_SYNC, received_event_id};
 
+#[path = "removal_tests.rs"]
+mod removal_tests;
+
 /// The mailbox of the profile under test.
 const MINE: [u8; 16] = [3; 16];
 
@@ -397,14 +400,21 @@ fn a_conversation_is_read_when_its_invitation_arrives_late() {
 fn a_device_list_waits_whole_for_the_route_of_its_identity() {
     let relay = Relay::new();
     let f = Fixture::new(&relay);
+    let group = f.contact_starts(&relay);
     let newcomer = somebody();
     let identity = newcomer.identity_id().unwrap().unwrap();
+    let (_, change, _) = adds(&f.contact, Some(&group), package(&newcomer));
+    f.deliver(&relay, &change);
     let list = newcomer.latest_manifest().unwrap().unwrap();
-    f.contact_sends(&relay, "manifest", &list);
+    f.deliver(&relay, &writes(&f.contact, &group, "manifest", &list));
     f.sync(&relay);
     assert_eq!(waiting(&relay), 1);
 
-    f.contact_sends(&relay, "roster", route_of(&newcomer).as_bytes());
+    let route = route_of(&newcomer);
+    f.deliver(
+        &relay,
+        &writes(&f.contact, &group, "roster", route.as_bytes()),
+    );
     // It was opened once already, and can be opened again.
     assert_eq!(refused(&f.sync(&relay)), 0);
     assert_eq!(waiting(&relay), 0);
@@ -501,6 +511,11 @@ fn too_many_lost_messages_stop_only_what_the_same_person_writes_there() {
 
 /// Everybody of a conversation, as this device knows them.
 fn knows(f: &Fixture, group: &[u8], devices: &[&Client]) {
+    meets(&open_client(&f.config).unwrap(), group, devices);
+}
+
+/// The others of a conversation, as one of its devices knows them.
+fn meets(who: &Client, group: &[u8], devices: &[&Client]) {
     let peers = devices.iter().map(|who| {
         let device = who.device().unwrap().unwrap();
         Peer {
@@ -514,8 +529,7 @@ fn knows(f: &Fixture, group: &[u8], devices: &[&Client]) {
             revoked: false,
         }
     });
-    let me = open_client(&f.config).unwrap();
-    me.conversation_save(&Conversation {
+    who.conversation_save(&Conversation {
         group_id: group.to_vec(),
         creator: false,
         peers: peers.collect(),

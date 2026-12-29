@@ -93,10 +93,11 @@ pub(crate) fn plain_hello(client: &Client) -> Result<Option<Hello>, CliError> {
         }))
 }
 
-/// After a roster: the conversation was started by whoever sent its first
-/// roster. It is joined without asking when that is this identity, a
-/// contact this person chose, or when another device of this identity is
-/// already in it; otherwise it stays a request.
+/// After the first roster from a device with nobody else's leaf below it, not
+/// counting those of this person: whoever sent it started the conversation. It
+/// is joined without asking when that is this identity, a contact this person
+/// chose, or when another device of this identity is already in it; otherwise
+/// it stays a request.
 pub(crate) fn classify(
     s: &Session,
     gid: &[u8],

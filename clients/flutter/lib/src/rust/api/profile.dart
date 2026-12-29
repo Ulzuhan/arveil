@@ -248,6 +248,7 @@ abstract class Profile implements RustOpaqueInterface {
 
   /// A later network failure can follow a durable local revocation. Always
   /// query devices again, and resume with sync rather than creating new state.
+  /// It reads the mailbox too: the next sync counts what was of no use.
   Future<void> revokeDevice({
     required String bootstrap,
     required String deviceId,
@@ -1770,6 +1771,10 @@ class SyncView {
   /// The parts of the sync that the relay refused, by name.
   final List<String> failed;
 
+  /// Conversations that could not hear of a revoked device, or lose it, in
+  /// this sync. The next one tries again.
+  final int skipped;
+
   const SyncView({
     required this.processedEnvelopes,
     required this.more,
@@ -1778,6 +1783,7 @@ class SyncView {
     required this.waitingIn,
     required this.blocked,
     required this.failed,
+    required this.skipped,
   });
 
   @override
@@ -1788,7 +1794,8 @@ class SyncView {
       waiting.hashCode ^
       waitingIn.hashCode ^
       blocked.hashCode ^
-      failed.hashCode;
+      failed.hashCode ^
+      skipped.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1801,5 +1808,6 @@ class SyncView {
           waiting == other.waiting &&
           waitingIn == other.waitingIn &&
           blocked == other.blocked &&
-          failed == other.failed;
+          failed == other.failed &&
+          skipped == other.skipped;
 }
