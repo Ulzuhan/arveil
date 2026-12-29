@@ -167,8 +167,12 @@ impl<C: MlsConfig> Engine<C> {
         Ok(group)
     }
 
-    /// Load a persisted group by id.
+    /// Load a persisted group by id, without the proposals that an earlier
+    /// version kept with it. Nobody commits them, and MLS lets this device
+    /// write nothing while it has any.
     pub fn load_group(&self, group_id: &[u8]) -> Result<Group<C>, MlsError> {
-        self.client.load_group(group_id)
+        let mut group = self.client.load_group(group_id)?;
+        group.clear_proposal_cache();
+        Ok(group)
     }
 }

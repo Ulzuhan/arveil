@@ -19,6 +19,9 @@ enum Operation {
     /// Choose the id of the conversation that is started (hexadecimal; it
     /// may be empty).
     Group(Vec<u8>),
+    /// Send, in place of a text, a proposal to remove the device with this id
+    /// (hexadecimal).
+    Propose(Vec<u8>),
 }
 
 /// A request that is not understood is an error: a scenario must not pass
@@ -33,6 +36,7 @@ fn operation() -> Result<Option<Operation>, CliError> {
         Some(("delivery", id)) => hex::decode(id).map(Operation::Delivery).ok(),
         Some(("unreadable", size)) => size.parse().map(Operation::Unreadable).ok(),
         Some(("group", id)) => hex::decode(id).map(Operation::Group).ok(),
+        Some(("propose", device)) => hex::decode(device).map(Operation::Propose).ok(),
         _ => None,
     }
     .map(Some)
@@ -79,4 +83,22 @@ pub(super) fn create_group<C: MlsConfig>(
         Some(Operation::Group(id)) => engine.create_group_named(id),
         _ => engine.create_group(),
     })
+}
+
+pub(super) fn proposal<C: MlsConfig>(group: &mut Group<C>) -> Result<Option<MlsMessage>, CliError> {
+    let Some(Operation::Propose(device)) = operation()? else {
+        return Ok(None);
+    };
+    let mut members = group.roster().members().into_iter();
+    let leaf = members
+        .find(|m| {
+            let name = m.signing_identity.credential.as_basic();
+            name.is_some_and(|name| name.identifier == device)
+        })
+        .ok_or_else(|| CliError::Domain("that device is not in the conversation".into()))?
+        .index;
+    group
+        .propose_remove(leaf, Vec::new())
+        .map(Some)
+        .map_err(protocol_error("mls propose"))
 }

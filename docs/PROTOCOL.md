@@ -130,9 +130,11 @@ The policy and the identity of the coordinator must be bound to the authenticate
 
 ### Changes, ordering and partitions
 
-The prototype profile allows a single coordinator per group to serialize commits; its suitability for V1 still has to be validated. The rest send authenticated proposals/requests. A member's own update operations are handled through the appropriate MLS operations and the coordinator; it is not accepted that any member produces arbitrary commits.
+The prototype profile allows a single coordinator per group to serialize commits; its suitability for V1 still has to be validated. It is not accepted that any member produces arbitrary commits, nor that the coordinator's have anything that it did not decide.
 
 **Implemented committer rule (M2.4).** The fixed coordinator is replaced by a deterministic successor, resolving [v0.3 review §3.1](REVIEW-v0.3.md#31-single-commit-coordinator). The `GroupPolicy` GroupContext extension (type `0xF000`, version 2) carries the creator's leaf for the record; the rule every member applies is that the authorized committer is the **lowest leaf that is not known to be revoked**. A device may displace the leaves below it only by removing them in the same commit, and only when each of them was revoked by a manifest that member verified under that identity's own root. The question is about the member of that group: what another conversation says about the same device id, under another identity, does not count. There is no election and no relay sequencing: losing the group's creator no longer means recreating the group. A member that has not yet seen the revoking manifest does not apply the successor's commit, which [waits at the relay](#what-a-client-does-with-each-envelope) until this member has that manifest, rather than trusting the commit's own claim.
+
+**Implemented content of a change.** A commit adds members, removes them or only renews the committer's keys, and it carries its own proposals. Every member refuses one that names a proposal sent before it, or that has one of any other kind: update, pre-shared key, reinitialization, external join, group context extensions or a custom type. It does so whoever the committer is, so the policy of a group stays as it was created. No client sends a proposal on its own. One that arrives is refused and is not kept with the group, because MLS would put it in the committer's next change and, until then, would let no member that has it write.
 
 **Preparation and acceptance:** generating a Commit is not the same as accepting it, nor does it authorize sending its Welcome. Persist the pending candidate, select the canonical commit per epoch and merge afterwards; release the Welcome only once acceptance is established. This is distinct from advancing the ratchet when encrypting application messages. [RFC 9420, section 14](https://www.rfc-editor.org/rfc/rfc9420#section-14).
 
@@ -210,7 +212,8 @@ An envelope is applied, refused or left waiting, and none of the three keeps the
 | Invitation whose one-time key this device no longer has, to a conversation it is already in, or whose identifier is not 32 bytes long; message of an unknown conversation with such an identifier | Refused; the conversation it already has does not change |
 | Device list with the number of another one, that does not follow the last one, or not signed by its identity | Refused |
 | Message that skips more than 1,024 messages of the same device | Refused, and the conversation says once per epoch that messages were lost |
-| Group change that the [group policy](#changes-ordering-and-partitions) does not allow, including one that skips this same device | Refused, if in this sync the relay answered with the device list of everybody in the conversation; otherwise it waits, since a revocation may be missing |
+| Proposal on its own; group change that names one, or that has [anything but members to add or remove](#changes-ordering-and-partitions) | Refused |
+| Any other group change that the group policy does not allow, including one that skips this same device | Refused, if in this sync the relay answered with the device list of everybody in the conversation; otherwise it waits, since a revocation may be missing |
 | Group change from a device that has below it the leaf of another device not known to be revoked | Waits for the device list that revokes that one |
 | Message of a later epoch | Waits for the group changes before it |
 | Message of an unknown conversation | Waits for its invitation |

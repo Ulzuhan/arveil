@@ -581,6 +581,69 @@ fn a_change_that_nobody_may_make_is_refused_when_no_list_is_missing() {
     assert_eq!(after.current_epoch(), epoch);
 }
 
+/// Proposals of a member of a conversation, each one on its own: to add
+/// somebody, and to take out its second device.
+fn proposes(who: &Client, group: &[u8]) -> [MlsMessage; 2] {
+    let engine = who.mls_engine(who.device().unwrap().unwrap().mls_identity());
+    let mut group = engine.load_group(group).unwrap();
+    let newcomer = package(&somebody());
+    [
+        group.propose_add(newcomer, Vec::new()).unwrap(),
+        group.propose_remove(1, Vec::new()).unwrap(),
+    ]
+}
+
+#[test]
+fn a_proposal_changes_nothing_and_keeps_nobody_from_writing() {
+    // An earlier version kept them with the group.
+    for kept in [false, true] {
+        let relay = Relay::new();
+        let f = Fixture::new(&relay);
+        let me = open_client(&f.config).unwrap();
+        let mine = me.mls_engine(me.device().unwrap().unwrap().mls_identity());
+        let proposals = proposes(&f.contact, &f.group);
+        if kept {
+            let mut group = mine.load_group(&f.group).unwrap();
+            for proposal in proposals {
+                group.process_incoming_message(proposal).unwrap();
+            }
+            group.write_to_storage().unwrap();
+        } else {
+            for proposal in proposals {
+                f.deliver(&relay, &proposal.to_bytes().unwrap());
+            }
+            let result = f.sync(&relay);
+            assert_eq!((refused(&result), waiting(&relay)), (2, 0));
+        }
+        let sent = f.app.send_message(&relay.bootstrap(), "still here", None);
+        assert!(sent.is_ok(), "{sent:?}");
+
+        // This device changes the group: only as it decides.
+        let target = hex::encode(&f.target);
+        f.app.revoke_device(&relay.bootstrap(), &target).unwrap();
+        let members = roster_device_ids(&mine.load_group(&f.group).unwrap());
+        let device = |who: &Client| who.device().unwrap().unwrap().keys.device_id.to_vec();
+        assert_eq!(members, [device(&me), device(&f.contact)]);
+    }
+}
+
+#[test]
+fn a_proposal_is_refused_without_waiting_for_its_conversation_or_its_epoch() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let group = f.contact_starts(&relay);
+    f.sync(&relay);
+    let other = somebody();
+    let (unknown, ..) = adds(&other, None, package(&somebody()));
+    adds(&f.contact, Some(&group), package(&somebody()));
+    for (who, group) in [(&other, &unknown), (&f.contact, &group)] {
+        for proposal in proposes(who, group) {
+            f.deliver(&relay, &proposal.to_bytes().unwrap());
+        }
+    }
+    assert_eq!((refused(&f.sync(&relay)), waiting(&relay)), (4, 0));
+}
+
 #[test]
 fn a_list_that_the_relay_gives_says_whether_one_is_missing() {
     for (case, refused) in [("newest", true), ("older", true), ("damaged", false)] {
