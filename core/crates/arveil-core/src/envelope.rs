@@ -166,6 +166,13 @@ pub fn seal(
     })
 }
 
+/// Whether anything can be sealed for a key: a few points are of no use.
+pub fn can_seal_for(recipient_public: &[u8]) -> bool {
+    let pk = HpkePublicKey::new(recipient_public.to_vec());
+    let sender = suite().setup_sender(&pk, INFO, None, None, None);
+    sender.is_ok()
+}
+
 /// Open a sealed envelope with the recipient's private key under `ctx`.
 pub fn open(
     recipient_private: &[u8],
@@ -197,6 +204,27 @@ pub fn open(
 mod tests {
     use super::*;
     use crate::channel::StaticKeypair;
+
+    #[test]
+    fn some_points_are_no_key_to_seal_for() {
+        let real = StaticKeypair::generate().unwrap().public;
+        assert!(can_seal_for(&real));
+        // Whatever they are multiplied by, the result is zero.
+        let order_eight = "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800";
+        let other = "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157";
+        let mut points = vec![[0; 32], [0; 32], [255; 32], [255; 32], [255; 32]];
+        points[1][0] = 1;
+        for (point, last) in points[2..].iter_mut().zip([0xec, 0xed, 0xee]) {
+            (point[0], point[31]) = (last, 0x7f);
+        }
+        let mut points: Vec<_> = points.into_iter().map(Vec::from).collect();
+        points.extend([order_eight, other].map(|point| hex::decode(point).unwrap()));
+        let ctx = EnvelopeContext::new(b"realm", b"mailbox-1", b"delivery-1");
+        for point in points {
+            assert!(!can_seal_for(&point), "{}", hex::encode(&point));
+            assert!(seal(&point, &ctx, KIND_MLS, b"hello").is_err());
+        }
+    }
 
     #[test]
     fn seal_open_roundtrip_and_context_binding() {

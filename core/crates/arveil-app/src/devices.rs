@@ -173,14 +173,6 @@ fn settle_in<C: MlsConfig>(
     take_out_revoked(s, &mut group, conversation, sure, !routes_sent)
 }
 
-/// The members of a conversation whose routes this device has. The routes of
-/// anybody else say nothing there, and can be any number.
-fn members_of(conversation: &Conversation, members: &[Vec<u8>]) -> Vec<Peer> {
-    let peers = conversation.peers.iter();
-    let peers = peers.filter(|peer| members.contains(&peer.device_id));
-    peers.cloned().collect()
-}
-
 /// Say in a conversation which devices this one revoked. The journal
 /// suppresses duplicate application messages after a retry/restart.
 ///

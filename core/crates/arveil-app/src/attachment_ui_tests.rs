@@ -527,3 +527,42 @@ fn a_file_that_cannot_be_written_waits_without_holding_back_the_messages() {
     assert_eq!(std::fs::read(downloads.join("same.txt")).unwrap(), bytes);
     assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 1);
 }
+
+#[test]
+fn a_file_goes_only_to_who_is_in_the_conversation() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    // The profile has the route of a device that is not there.
+    let client = open_client(&f.config).unwrap();
+    let elsewhere = Peer {
+        identity: vec![1; 32],
+        device_id: vec![2; 16],
+        credential_hash: vec![3; 32],
+        root_public: vec![],
+        mailbox: Some(vec![21; 16]),
+        write_cap: Some(vec![22; 32]),
+        hpke: Some(StaticKeypair::generate().unwrap().public),
+        revoked: false,
+    };
+    client
+        .conversation_save(&Conversation {
+            group_id: f.group.clone(),
+            creator: true,
+            peers: vec![elsewhere],
+        })
+        .unwrap();
+    let id = f
+        .app
+        .queue_attachment(f.group.clone(), "file.txt".into(), b"content".to_vec())
+        .unwrap();
+    let result = f
+        .app
+        .resume_attachment(relay.bootstrap(), f.group.clone(), id)
+        .unwrap();
+    let nobody = LocalAcceptance::PersistedToOutbox {
+        envelopes: 0,
+        peers_without_route: 0,
+        revoked_devices: 0,
+    };
+    assert_eq!(result.messages[0].local_acceptance, nobody);
+}

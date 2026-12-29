@@ -208,7 +208,8 @@ fn every_route_known_for_a_mailbox_is_tried() {
     let relay = Relay::new();
     let f = Fixture::new(&relay);
     let me = open_client(&f.config).unwrap();
-    // Another conversation gives a route that does not work.
+    // This device is no longer in another conversation, which gives a route
+    // that does not work.
     let conversation = me.conversation(&f.group).unwrap().unwrap();
     let mut wrong = conversation.peers;
     wrong.retain(|peer| peer.mailbox == Some(CONTACT.to_vec()));
@@ -240,18 +241,69 @@ fn every_route_known_for_a_mailbox_is_tried() {
     (1..=3).for_each(|id| f.queues(CONTACT, id));
     f.app.sync(&relay.bootstrap()).unwrap();
     assert_eq!(at_relay(&relay, CONTACT).len(), 3);
-    assert_eq!(*asked.lock().unwrap(), [13, 12, 12, 12]);
+    assert_eq!(*asked.lock().unwrap(), [12, 12, 12]);
 
     // The relay takes none of them: it is not asked about each envelope.
     works.store(false, Ordering::SeqCst);
     asked.lock().unwrap().clear();
     (4..=6).for_each(|id| f.queues(CONTACT, id));
     f.sends(&relay, "to a device that is gone");
-    assert_eq!(*asked.lock().unwrap(), [13, 12]);
+    assert_eq!(*asked.lock().unwrap(), [12, 13]);
     assert_eq!(at_relay(&relay, CONTACT).len(), 3);
     assert!(f.outbox(CONTACT).is_empty());
     assert!(f.copy(LINKED).starts_with("accepted"));
     assert_eq!(f.copy(CONTACT), "undeliverable (mailbox refused)");
+}
+
+#[test]
+fn a_message_goes_only_to_who_is_in_the_conversation() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    // The profile also has routes of devices that are not in it, one of them
+    // with the mailbox of a member.
+    let mut conversation = me.conversation(&f.group).unwrap().unwrap();
+    let real = conversation.peers.clone();
+    for (n, mailbox) in [CONTACT, [21; 16], [22; 16]].into_iter().enumerate() {
+        let mut named = real[0].clone();
+        named.identity = vec![n as u8; 32];
+        named.device_id = vec![50 + n as u8; 16];
+        named.root_public = vec![];
+        named.mailbox = Some(mailbox.to_vec());
+        conversation.peers.push(named);
+    }
+    me.conversation_save(&conversation).unwrap();
+    let result = f.sends(&relay, "to everybody");
+    let accepted = &result.messages[0].local_acceptance;
+    let LocalAcceptance::PersistedToOutbox { envelopes, .. } = accepted;
+    assert_eq!(*envelopes, 2);
+    let held = [CONTACT, LINKED, [21; 16], [22; 16]].map(|mailbox| at_relay(&relay, mailbox).len());
+    assert_eq!(held, [1, 1, 0, 0]);
+
+    // A full mailbox is that of the member.
+    mailbox_refuses(&relay, CONTACT, 429);
+    let [(_, true, devices)] = &blocked(&f.sends(&relay, "again"))[..] else {
+        panic!("one mailbox is full");
+    };
+    let device = f.contact.device().unwrap().unwrap().keys.device_id;
+    let devices: Vec<_> = devices.iter().map(|named| &named.device_id[..]).collect();
+    assert_eq!(devices, [&device[..]]);
+}
+
+#[test]
+fn a_key_of_no_use_stops_only_the_copy_for_its_device() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let key = "UPDATE peers SET hpke = zeroblob(32) WHERE mailbox = ?1";
+    f.changes(key, &CONTACT);
+    let result = f.sends(&relay, "to everybody");
+    let expected = LocalAcceptance::PersistedToOutbox {
+        envelopes: 1,
+        peers_without_route: 1,
+        revoked_devices: 0,
+    };
+    assert_eq!(result.messages[0].local_acceptance, expected);
+    assert_eq!(at_relay(&relay, LINKED).len(), 1);
 }
 
 #[test]

@@ -1,7 +1,5 @@
 //! What happens in each conversation once a device is revoked: who says so,
 //! and when one change takes it out.
-use arveil_core::client::RequestStatus;
-
 use super::*;
 
 /// What this profile sent to a device about a conversation, in order: the kind
@@ -463,6 +461,30 @@ fn only_the_routes_of_the_members_go_before_a_removal() {
         .unwrap();
     // Those three for the contact, here and in the other conversation.
     assert_eq!(kept, 6);
+}
+
+#[test]
+fn a_route_with_a_key_of_no_use_is_not_sent_on() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let other = somebody();
+    let group = starts(&f, &relay, &f.linked, &[&me, &f.contact, &other]);
+    meets(&f.contact, &group, &[&me, &f.linked, &other]);
+    let key = "UPDATE peers SET hpke = zeroblob(32) WHERE device_id = ?1";
+    let changed = f.store().lock().execute(key, [id_of(&other)]);
+    assert_eq!(changed.unwrap(), 1);
+    f.revoke_linked(&relay);
+    assert_eq!(members(&me, &group), [&me, &f.contact, &other].map(id_of));
+    let got = gets(&relay, &f.contact, &group);
+    assert_eq!(kinds(&got), ["roster", "manifest", "change"]);
+    let sent = String::from_utf8(got[0].1.clone()).unwrap();
+    let sent = sent.lines().map(|route| parse_route(route).unwrap());
+    let mut sent: Vec<_> = sent.map(|route| route.device_id).collect();
+    sent.sort();
+    let mut expected = [&me, &f.linked, &f.contact].map(id_of);
+    expected.sort();
+    assert_eq!(sent, expected);
 }
 
 #[test]

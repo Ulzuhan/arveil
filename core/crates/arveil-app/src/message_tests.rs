@@ -163,6 +163,41 @@ fn a_route_field_of_another_length_is_refused() {
 }
 
 #[test]
+fn a_route_with_a_key_of_no_use_is_refused() {
+    let fixture = Fixture::new();
+    let (s, _) = session(&fixture.config).unwrap();
+    let route = route_with(&own_route(&s).unwrap(), 8, &[0; 32]);
+    let refusal = parse_route(&route).unwrap_err().to_string();
+    assert!(refusal.contains("hpke key"), "{refusal}");
+}
+
+#[test]
+fn a_roster_has_one_route_for_each_member() {
+    let fixture = Fixture::new();
+    let (conversation, clients, welcome) = fixture.conversation(1);
+    let (s, engine) = session(&fixture.config).unwrap();
+    let route = route_of_peer(&conversation.peers[0]).unwrap();
+    let mut lines: Vec<_> = (90..95).map(|n| route_with(&route, 6, &[n; 16])).collect();
+    lines.extend((0..5).map(|n| route_with(&route, 3, &[n; 16])));
+    let sender = &clients[0];
+    let mut group = sender
+        .mls_engine(sender.device().unwrap().unwrap().mls_identity())
+        .join(&welcome)
+        .unwrap();
+    let roster = encode_event("roster", lines.join("\n").as_bytes()).unwrap();
+    let roster = group.encrypt_application_message(&roster, Default::default());
+    let roster = roster.unwrap();
+    let change = handle_mls(&s, &engine, roster, b"roster", &HashSet::new(), false).unwrap();
+    assert!(matches!(
+        change,
+        StateChange::RosterUpdated { peers: 1, .. }
+    ));
+    let stored = s.client.conversations().unwrap().remove(0).peers;
+    let mailboxes: Vec<_> = stored.into_iter().map(|peer| peer.mailbox).collect();
+    assert_eq!(mailboxes, [Some(vec![94; 16])]);
+}
+
+#[test]
 fn a_roster_applies_the_routes_it_can_read() {
     let fixture = Fixture::new();
     let (conversation, clients, welcome) = fixture.conversation(3);

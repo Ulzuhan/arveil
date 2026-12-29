@@ -623,6 +623,13 @@ pub(crate) async fn settle<C: MlsConfig>(
         .invitation_hellos()
         .map_err(storage_error("invitation"))?
     {
+        // Nothing accepts it any more, whatever the relay says.
+        if requests::declined(s, &h.group_id)? {
+            s.client
+                .invitation_hello_remove(&h.group_id)
+                .map_err(storage_error("invitation"))?;
+            continue;
+        }
         let Some(mut op) = s
             .client
             .invitation_operation(&h.invitation_id, "outgoing")

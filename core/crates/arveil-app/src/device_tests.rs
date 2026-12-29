@@ -32,6 +32,8 @@ struct Probe {
     acks: Mutex<Vec<usize>>,
     /// How many fetches came before each envelope sent.
     fetches_before_put: Mutex<Vec<usize>>,
+    /// The credential that it gives for any device.
+    credential: Mutex<Vec<u8>>,
     /// What it refuses.
     refusal: Mutex<Option<Refusal>>,
 }
@@ -227,6 +229,9 @@ async fn serve(
             }
             Payload::ManifestGet { identity_id } => Payload::ManifestLatest {
                 manifest: probe.manifest_of(&identity_id),
+            },
+            Payload::CredentialGet { .. } => Payload::CredentialFound {
+                credential: probe.credential.lock().unwrap().clone(),
             },
             Payload::KeyPackagesStatus => Payload::KeyPackagesAvailable { count: 100 },
             Payload::EnvelopeFetch {

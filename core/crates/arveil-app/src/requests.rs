@@ -189,6 +189,13 @@ pub(crate) async fn settle_in_person<C: MlsConfig>(
         .requests_in_person_pending()
         .map_err(storage_error("request"))?
     {
+        // Nothing accepts it any more, whatever the relay says.
+        if request.status == RequestStatus::Declined {
+            s.client
+                .request_set_card(&request.group_id, &CardUse::None, None)
+                .map_err(storage_error("request"))?;
+            continue;
+        }
         let Some(from) = request.from.clone() else {
             continue;
         };
@@ -234,7 +241,8 @@ pub(crate) async fn settle_in_person<C: MlsConfig>(
         }
         let now = unix_now();
         match bound {
-            Some((route, text)) => {
+            // The person may have declined it while the relay answered.
+            Some((route, text)) if !declined(s, &request.group_id)? => {
                 s.client
                     .contact_route_save(&from, &route.device_id, &text)
                     .map_err(storage_error("contact"))?;
@@ -244,17 +252,15 @@ pub(crate) async fn settle_in_person<C: MlsConfig>(
                 s.client
                     .request_set_card(&request.group_id, &CardUse::InPerson, None)
                     .map_err(storage_error("request"))?;
-                if request.status == RequestStatus::Pending {
-                    s.client
-                        .request_resolve(&request.group_id, true)
-                        .map_err(storage_error("request"))?;
-                }
+                s.client
+                    .request_resolve(&request.group_id, true)
+                    .map_err(storage_error("request"))?;
                 record_change(StateChange::ContactVerifiedInPerson {
                     group_id: request.group_id,
                     identity_id: from,
                 });
             }
-            None => s
+            _ => s
                 .client
                 .request_set_card(&request.group_id, &CardUse::None, None)
                 .map_err(storage_error("request"))?,
@@ -460,6 +466,13 @@ pub(crate) async fn start_from_card(
         });
     }
     Ok(())
+}
+
+/// The conversations that wait for an answer.
+pub(crate) fn pending(s: &Session) -> Result<HashSet<Vec<u8>>, CliError> {
+    let pending = s.client.requests_pending();
+    let pending = pending.map_err(storage_error("request"))?.into_iter();
+    Ok(pending.map(|request| request.group_id).collect())
 }
 
 /// Whether what arrives for a conversation is dropped: it was declined.
