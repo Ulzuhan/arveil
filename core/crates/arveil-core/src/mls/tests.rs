@@ -376,6 +376,60 @@ fn a_device_retired_in_one_conversation_still_coordinates_another() {
     );
 }
 
+/// The policy did not let it because a revoked device made it.
+fn is_from_revoked<T>(outcome: Result<T, MlsError>) -> bool {
+    match outcome {
+        Err(MlsError::MlsRulesError(error)) => matches!(
+            error.inner_dyn_error().downcast_ref::<PolicyError>(),
+            Some(PolicyError::RevokedCommitter { committer: 0, .. })
+        ),
+        _ => false,
+    }
+}
+
+#[test]
+fn a_change_by_a_revoked_device_is_accepted_only_as_one_from_before() {
+    let [alice, bob, carol] = ["alice", "bob", "carol"].map(peer);
+    let id = stored_group(&alice, &[&bob, &carol]);
+    let mut of_alice = alice.engine.load_group(&id).unwrap();
+    let change = of_alice.commit_builder().build().unwrap().commit_message;
+    mark_revoked(&bob, b"alice");
+    let mut group = bob.engine.load_group(&id).unwrap();
+    assert!(is_from_revoked(
+        group.process_incoming_message(change.clone())
+    ));
+    assert_eq!(group.current_epoch(), 1);
+
+    let mut before = bob.engine.load_group_before_revocations(&id).unwrap();
+    before.process_incoming_message(change).unwrap();
+    assert_eq!(before.current_epoch(), 2);
+    // Any other rule is the same.
+    let mut rogue = without_rules(&carol).load_group(&id).unwrap();
+    let change = rogue.commit_builder().build().unwrap().commit_message;
+    let mut before = bob.engine.load_group_before_revocations(&id).unwrap();
+    let error = before.process_incoming_message(change).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.contains("must also remove the revoked leaf 0"),
+        "{error}"
+    );
+
+    // One that was not next to change the group is refused for that.
+    mark_revoked(&carol, b"bob");
+    let mut rogue = without_rules(&bob).load_group(&id).unwrap();
+    let change = rogue.commit_builder().build().unwrap().commit_message;
+    let mut of_carol = carol.engine.load_group(&id).unwrap();
+    let error = of_carol.process_incoming_message(change).unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("leaf 1 refused"), "{error}");
+    assert!(error.contains("leaf 0"), "{error}");
+
+    // Nor does a device that knows that it was revoked make one.
+    mark_revoked(&alice, b"alice");
+    let mut of_alice = alice.engine.load_group(&id).unwrap();
+    assert!(is_from_revoked(of_alice.commit_builder().build()));
+}
+
 /// A client with the identity, the keys and the groups of a peer, and with
 /// *default* rules. Simulates a dishonest or buggy client.
 fn without_rules<C: MlsConfig>(peer: &Peer<C>) -> mls_rs::Client<impl MlsConfig + use<C>> {

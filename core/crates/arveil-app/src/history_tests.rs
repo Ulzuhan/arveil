@@ -105,6 +105,7 @@ fn received_messages_name_their_sender_and_keep_their_time() {
         from_other,
         b"from-other-0001",
         &HashSet::new(),
+        false,
     )
     .unwrap();
     let from_linked = linked_group
@@ -116,6 +117,7 @@ fn received_messages_name_their_sender_and_keep_their_time() {
         from_linked,
         b"from-linked-001",
         &HashSet::new(),
+        false,
     )
     .unwrap();
     // Rows recorded before senders were kept.
@@ -384,6 +386,7 @@ fn a_contacts_new_device_is_announced_in_every_shared_conversation() {
         message,
         b"manifest-first-1",
         &HashSet::new(),
+        false,
     )
     .unwrap();
     assert!(notices(&gid).is_empty());
@@ -404,6 +407,7 @@ fn a_contacts_new_device_is_announced_in_every_shared_conversation() {
         message,
         b"manifest-second2",
         &HashSet::new(),
+        false,
     )
     .unwrap();
     for group_id in [&gid, &second] {
@@ -436,6 +440,7 @@ fn a_contacts_new_device_is_announced_in_every_shared_conversation() {
         message,
         b"manifest-repeat3",
         &HashSet::new(),
+        false,
     )
     .unwrap();
     assert_eq!(notices(&gid).len(), 1);
@@ -450,6 +455,7 @@ fn a_contacts_new_device_is_announced_in_every_shared_conversation() {
         message,
         b"manifest-fourth4",
         &HashSet::new(),
+        false,
     )
     .unwrap();
     assert_eq!(notices(&gid).len(), 2);

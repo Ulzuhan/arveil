@@ -134,6 +134,18 @@ El perfil de prototipo permite un coordinador único por grupo para serializar c
 
 **Regla de committer implementada (M2.4).** El coordinador fijo se sustituye por un sucesor determinista, que resuelve la [revisión v0.3 §3.1](REVIEW-v0.3.md#31-coordinador-único-de-commits). La extensión `GroupPolicy` del GroupContext (tipo `0xF000`, versión 2) guarda la hoja del creador a título informativo; la regla que aplica cada miembro es que el committer autorizado es la **hoja más baja que no se sabe revocada**. Un dispositivo solo puede desplazar a las hojas por debajo de la suya retirándolas en el mismo commit, y solo cuando cada una fue revocada por un manifiesto que ese miembro verificó bajo la raíz de esa identidad. La pregunta es sobre el miembro de ese grupo: no cuenta lo que otra conversación diga del mismo identificador de dispositivo con otra identidad. No hay elección ni secuenciación en el relay: perder al creador del grupo ya no obliga a recrearlo. Un miembro que aún no ha visto el manifiesto revocador no aplica el commit del sucesor, que [espera en el relay](#qué-hace-un-cliente-con-cada-sobre) hasta que ese miembro tenga el manifiesto, en vez de fiarse de lo que el propio commit afirme.
 
+**Cambios de un dispositivo revocado implementados.** Lo que un dispositivo cambió antes de su revocación sigue contando, y ni el cambio ni el relay demuestran qué fue antes. Por eso, quien conoce la revocación no aplica ese cambio al recibirlo: [espera en el relay](#qué-hace-un-cliente-con-cada-sobre), y cualquier otro cambio válido de ese epoch, como el que retira el dispositivo, va primero. Decide el siguiente committer autorizado, cuando ha comprobado en esa sincronización la lista de dispositivos de todas las personas de la conversación. Aplica el cambio en dos casos:
+
+- Otro miembro de ese epoch, que no se sabe revocado, escribió o cambió algo después. Quien conoce una revocación pausa el envío mientras esa hoja siga en el grupo, así que ese miembro siguió el cambio sin conocerla. No cuenta la palabra del dispositivo que hizo el cambio, ni la de quienes añadió, ni la de un dispositivo cuya ruta no ha llegado, porque no se puede saber si está revocado.
+- Todo lo que hace el cambio es retirar dispositivos que se saben revocados.
+
+Nunca aplica uno que retire a alguien más. Los demás miembros van adonde vaya el siguiente committer: cuando han comprobado esas mismas listas, aplican el cambio si tienen algo que este escribió o cambió después. Esto tiene límites:
+
+- Hasta que el siguiente committer escribe o cambia algo después del cambio, los demás no leen lo que se escribió tras él. Si el siguiente committer conoce la revocación, lo primero que puede hacer es retirar el dispositivo. Si el cambio caduca antes en el relay, los demás no pueden seguir en esa conversación y necesitan otra.
+- Si el siguiente committer retira el dispositivo revocado sin haber aplicado su cambio, los demás no leen lo que se escribió después de ese cambio, y quien sí lo aplicó se queda aparte y [recibe el aviso](#qué-hace-un-cliente-con-cada-sobre). Un dispositivo que solo añadió ese cambio no recibe la retirada: se queda en pausa, sin ese aviso, y necesita otra conversación. Por eso es mejor revocar un dispositivo cuando los demás ya han leído los últimos miembros que añadió.
+- Si la hoja del dispositivo revocado ya es de otro cuando llega un cambio antiguo del primero, la conversación dice que se han perdido mensajes, aunque no se haya perdido ninguno.
+- Lo que un miembro escribe después de un cambio es una señal de cuándo se hizo, no una prueba. Un miembro de acuerdo con quien tenga el dispositivo revocado puede hacer que el siguiente committer acepte a alguien que añada ese dispositivo, pero no que se retire a nadie.
+
 **Contenido de un cambio implementado.** Un commit añade miembros, los retira o solo renueva las claves de quien lo hace, y lleva dentro sus propias propuestas. Todos los miembros rechazan el que nombra una propuesta enviada antes o lleva una de cualquier otro tipo: actualización, clave precompartida, reinicio, entrada externa, extensiones del contexto del grupo o un tipo propio. Lo hacen sea quien sea el committer, así que la política de un grupo se queda como se creó. Ningún cliente envía una propuesta suelta. La que llega se rechaza y no se guarda con el grupo, porque MLS la incluiría en el siguiente cambio del committer y, hasta entonces, no dejaría escribir a ningún miembro que la tuviera.
 
 **Preparación y aceptación:** generar un Commit no equivale a aceptarlo ni autoriza enviar su Welcome. Persistir el candidato pendiente, seleccionar el commit canónico por epoch y fusionar después; liberar Welcome solo cuando la aceptación esté establecida. Esto es distinto del avance del ratchet al cifrar mensajes de aplicación. [RFC 9420, sección 14](https://www.rfc-editor.org/rfc/rfc9420#section-14).
@@ -144,7 +156,7 @@ Se conserva un registro local acotado de commits y checkpoints autenticados para
 
 Un commit repetido válido se deduplica. Un mensaje de epoch futuro espera en el relay, [dentro de unos límites](#qué-hace-un-cliente-con-cada-sobre), hasta obtener los commits faltantes. Si faltan definitivamente, se requiere reingreso con claves nuevas; jamás saltar epochs inventando estado. Los mensajes de epochs antiguos solo se aceptan dentro de la ventana explícita de secretos retenidos y según la política de revocación.
 
-Dos commits incompatibles para el mismo padre disparan `fork_suspected`: detener envíos, conservar evidencia y verificar con participantes. El coordinador no puede deshacer un commit ya usado para enviar mensajes haciendo rollback local. La pérdida del coordinador deja enviar aplicaciones en un estado válido, pero bloquea cambios de membresía; la recuperación del perfil inicial consiste en crear un grupo nuevo con participantes reverificados y mantener el anterior como archivo. No hay elección automática. Esta limitación debe ser visible en UI.
+Dos commits incompatibles para el mismo padre disparan `fork_suspected`: detener envíos, conservar evidencia y verificar con participantes. El prototipo todavía no hace todo eso: rechaza lo que llega de la otra rama y [la conversación dice que se han perdido mensajes](#qué-hace-un-cliente-con-cada-sobre), pero sigue enviando. El coordinador no puede deshacer un commit ya usado para enviar mensajes haciendo rollback local. La pérdida del coordinador deja enviar aplicaciones en un estado válido, pero bloquea cambios de membresía; la recuperación del perfil inicial consiste en crear un grupo nuevo con participantes reverificados y mantener el anterior como archivo. No hay elección automática. Esta limitación debe ser visible en UI.
 
 **Retirada del coordinador:** MLS exige que un miembro restante retire a quien abandona. Como el perfil restringe quién puede hacer commits, no resuelve la baja del propio coordinador dentro del mismo grupo. La decisión conservadora del prototipo es crear un grupo nuevo sin ese dispositivo, reverificar participantes y archivar el anterior; un coordinador revocado nunca autoriza su propia recuperación. Un traspaso de rol cooperativo requiere diseño y pruebas separados. [RFC 9750, sección 6.1](https://www.rfc-editor.org/rfc/rfc9750#section-6.1).
 
@@ -196,7 +208,7 @@ Cada mailbox va por su cuenta: lo que ocurre con uno no deja a los demás sin su
 
 La aplicación dice de quién es el mailbox lleno, una vez por operación: su dispositivo ha dejado de leer su correo. Si es otro dispositivo de la misma persona, dice también dónde revocarlo.
 
-El relay también puede rechazar las otras partes de una sincronización: publicar una revocación, dar las listas de dispositivos o conservar key packages. La sincronización dice cuál, sigue hasta leer el mailbox, y la siguiente lo vuelve a intentar. Sin las listas de dispositivos, un cambio de grupo que este dispositivo no se explica las espera.
+El relay también puede rechazar las otras partes de una sincronización: publicar una revocación, dar las listas de dispositivos o conservar key packages. La sincronización dice cuál, sigue hasta leer el mailbox, y la siguiente lo vuelve a intentar. Sin las listas de dispositivos, un cambio de grupo que este dispositivo no se explica las espera. Cuando este dispositivo conoce otro nuevo mientras lee el mailbox, pide en la misma sincronización la lista de la identidad a la que pertenece, antes de aplicar el siguiente cambio de esa conversación.
 
 ### Qué hace un cliente con cada sobre
 
@@ -208,13 +220,15 @@ Un sobre se aplica, se rechaza o queda en espera, y ninguna de las tres cosas im
 | ID de entrega ya registrado | Se confirma otra vez, sin más efecto |
 | Lista de dispositivos ya sustituida; tipo de evento desconocido; mensaje de una conversación rechazada | Se lee, sin efecto |
 | Sobre que no se abre o que contiene algo que no es un mensaje MLS; contenido ilegible | Se rechaza |
-| Firma o cifrado inválidos; mensaje que MLS no puede procesar; clave ya usada; mensaje de este mismo dispositivo; epoch cuyas claves ya no se conservan | Se rechaza |
+| Firma inválida; mensaje que MLS no puede procesar; clave ya usada; mensaje de este mismo dispositivo; epoch cuyas claves ya no se conservan | Se rechaza |
 | Invitación cuya clave de un solo uso ya no tiene este dispositivo, a una conversación en la que ya está, o con un identificador que no mide 32 bytes; mensaje de una conversación desconocida con un identificador así | Se rechaza; la conversación que ya tiene no cambia |
 | Lista de dispositivos con el número de otra, que no sigue a la última o que no firmó su identidad | Se rechaza |
 | Mensaje que se salta más de 1.024 mensajes del mismo dispositivo | Se rechaza, y la conversación dice una vez por epoch que se han perdido mensajes |
+| Mensaje de un epoch cuyas claves se conservan, o cambio de grupo del actual, hecho con otras claves; cambio de grupo de un epoch ya pasado que este dispositivo debería haber seguido en lugar del que siguió | Se rechaza, y la conversación dice una vez por epoch que se han perdido mensajes: parte del grupo siguió por otra rama |
 | Propuesta suelta; cambio de grupo que nombra una o que lleva [algo más que miembros que añadir o retirar](#cambios-orden-y-particiones) | Se rechaza |
 | Cualquier otro cambio de grupo que la política del grupo no permite, incluido el que se salta a este mismo dispositivo | Se rechaza si en esta sincronización el relay respondió con la lista de dispositivos de todas las personas de la conversación; si no, espera, porque puede faltar una revocación |
 | Cambio de grupo de un dispositivo que tiene por debajo la hoja de otro dispositivo que no se sabe revocado | Espera la lista de dispositivos que revoca a ese otro |
+| Cambio de grupo de un dispositivo que se sabe revocado | Espera hasta que se sepa [si todavía cuenta](#cambios-orden-y-particiones) o hasta que se aplique otro cambio de ese epoch |
 | Mensaje de un epoch posterior | Espera los cambios de grupo anteriores |
 | Mensaje de una conversación desconocida | Espera su invitación |
 | Lista de dispositivos de una identidad desconocida | Espera la ruta de uno de sus dispositivos |
@@ -227,14 +241,14 @@ Quien conoce una ruta puede enviarle sobres inservibles, así que rechazarlos no
 | Ámbito | Límite |
 |---|---|
 | Cada conversación del perfil | 500 sobres o 16 MiB |
-| De ellos, los que esperan una ruta o una lista de dispositivos, que cada sincronización vuelve a abrir | 64 sobres |
+| De ellos, los que esperan una ruta o una lista de dispositivos, o son cambios de un dispositivo revocado, que cada sincronización vuelve a abrir | 64 sobres |
 | Cada conversación desconocida | 64 sobres |
 | Todas las conversaciones desconocidas juntas | 128 sobres |
 | Todo el buzón | 800 sobres o 64 MiB |
 
 Al superar un límite se rechaza el sobre más antiguo de la conversación que más ocupa en ese ámbito, para que ninguna pierda sobres por culpa de otra que ocupa más. Los 64 cambios de grupo más antiguos de cada conversación del perfil se rechazan solo cuando esa conversación no tiene otra cosa en espera, porque sin uno de ellos este dispositivo no puede seguir en el grupo. Si el sobre rechazado es de una conversación del perfil, la conversación dice que se han perdido mensajes.
 
-El aviso de mensajes perdidos solo nombra a quien los escribió si el mensaje es del epoch actual y se sabe que todos los demás dispositivos de la conversación son de una misma persona.
+El aviso de mensajes perdidos solo nombra a quien los escribió cuando es un mensaje del epoch actual que se salta demasiados, y solo si se sabe que todos los demás dispositivos de la conversación son de una misma persona.
 
 ### Catálogo de frames del canal
 

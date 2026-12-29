@@ -67,6 +67,96 @@ class DevicesTest(RigScenario):
         # The phone learns that bob lost his when it has to remove the laptop.
         self.lose_two_devices(between=lambda phone: None)
 
+    def change_before_retiring(self, *names, away):
+        """The laptop, which made the conversation, adds dave to it. Everybody
+        but one goes on there, and then the phone retires the laptop. Whoever
+        was away learns that first, and only later finds the change."""
+        phone, dave, *others = self.rig.enroll("phone", "dave", *names)
+        laptop = self.rig.link(phone, "laptop")
+        laptop.start(*others, phone)
+        for person in (phone, *others):
+            person.sync()
+        laptop.add(dave)
+        for person in (phone, dave, *others):
+            if person.name != away:
+                person.sync()
+        next(person for person in others if person.name != away).send("welcome")
+        phone.revoke(laptop)
+        late = next(person for person in others if person.name == away)
+        self.expect(late.sync().messages == ["welcome"], f"{away} did not follow the change")
+        # The others come next to the laptop in the order of their names.
+        others[0].sync()
+        others[0].remove(laptop)
+        paused = self.paused(phone, dave, *others)
+        self.expect(not paused, paused)
+
+    def test_whoever_was_away_follows_what_a_device_did_before_it_was_retired(self):
+        self.change_before_retiring("bob", "carol", away="carol")
+
+    def test_whoever_comes_next_follows_what_a_device_did_before_it_was_retired(self):
+        self.change_before_retiring("bob", "carol", away="bob")
+
+    def test_whoever_was_away_reads_what_a_lost_phone_wrote_after_retiring_a_laptop(self):
+        # Nobody else is left who can say when the phone did it.
+        phone, bob = self.rig.enroll("phone", "bob")
+        laptop = self.rig.link(phone, "laptop")
+        phone.start(laptop, bob)
+        bob.sync()
+        phone.revoke(laptop)
+        phone.send("only from here now")
+        self.rig.recover(phone, "new")
+        self.expect(bob.sync().messages == ["only from here now"], "bob did not follow the phone")
+        bob.remove(phone)
+        paused = self.paused(bob)
+        self.expect(not paused, paused)
+
+    def test_somebody_invited_by_a_retired_laptop_joins_what_the_others_have(self):
+        phone, bob, carol, dave = self.rig.enroll("phone", "bob", "carol", "dave")
+        laptop = self.rig.link(phone, "laptop")
+        laptop.start(phone, bob, carol)
+        for person in (phone, bob):
+            person.sync()
+        # Carol has not read the invitation yet. The phone takes the laptop out.
+        laptop.add(dave)
+        phone.revoke(laptop)
+        paused = self.paused(phone, bob, carol)
+        self.expect(not paused, paused)
+
+    def retire_and_lose(self, *names):
+        """The laptop adds dave and writes, the phone retires the laptop, and
+        whoever is not bob goes on there. Then the phone is lost, and bob, who
+        was away for all of it, comes next to change the conversation."""
+        phone, bob, dave, *others = self.rig.enroll("phone", "bob", "dave", *names)
+        laptop = self.rig.link(phone, "laptop")
+        laptop.start(phone, bob, *others)
+        for person in (phone, bob, *others):
+            person.sync()
+        laptop.add(dave)
+        laptop.send("from the laptop")
+        for person in (dave, phone, *others):
+            person.sync()
+        phone.revoke(laptop)
+        for person in others:
+            person.sync()
+            person.send(f"from {person.name}")
+        self.rig.recover(phone, "new")
+        bob.sync()
+        return phone, bob, dave, *others
+
+    def test_whoever_was_away_reads_what_was_written_between_two_changes(self):
+        phone, bob, dave, carol = self.retire_and_lose("carol")
+        self.expect(bob.history == ["from the laptop", "from carol"], bob.history)
+        bob.remove(phone)
+        paused = self.paused(bob, dave, carol)
+        self.expect(not paused, paused)
+
+    @pending("a group change removes only one of the retired devices")
+    def test_whoever_was_away_is_not_stuck_when_nobody_else_is_left(self):
+        phone, bob, dave = self.retire_and_lose()
+        bob.remove(phone, ok=None)
+        paused = self.paused(bob)
+        self.expect(not paused, paused)
+
     @pending(PAUSED)
     def test_a_cut_before_reading_the_mailbox_does_not_split_the_group(self):
         laptop, bob, carol, dave = self.rig.enroll("laptop", "bob", "carol", "dave")
@@ -74,9 +164,11 @@ class DevicesTest(RigScenario):
         phone.start(bob, carol)
         for person in (bob, carol, phone):
             person.sync()
-        # The last change made by the phone is still unread when its owner
-        # retires it, and bob is next to make changes.
+        # The last change made by the phone is still unread by bob, who is
+        # next to make changes, when its owner retires it.
         phone.add(dave)
+        carol.sync()
+        carol.send("welcome")
         laptop.revoke(phone)
 
         def list_learned(_):
