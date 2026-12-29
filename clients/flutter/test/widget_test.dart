@@ -20,6 +20,7 @@ SyncView synced({
   List<String> waitingIn = const [],
   List<BlockedDeviceView> blocked = const [],
   List<String> failed = const [],
+  int skipped = 0,
 }) => SyncView(
   processedEnvelopes: read,
   more: more,
@@ -28,6 +29,7 @@ SyncView synced({
   waitingIn: waitingIn,
   blocked: blocked,
   failed: failed,
+  skipped: skipped,
 );
 
 /// A device that does not collect what is sent to it in a conversation.

@@ -969,7 +969,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get devicesGroupsWaitingHelp =>
-      'Sincroniza para recibir los cambios. La retirada corresponde al dispositivo que coordina los cambios del grupo; mientras tanto, el envío permanece bloqueado en quienes conocen la revocación.';
+      'Sincroniza para recibir los cambios y para retirarlo donde este dispositivo coordine los del grupo. En las demás, la retirada corresponde al que los coordina; mientras tanto, el envío permanece bloqueado en quienes conocen la revocación.';
 
   @override
   String devicesNoticesPending(int count) {

@@ -62,6 +62,16 @@ impl Client {
         Ok(())
     }
 
+    /// Forget that a conversation has heard of a revocation, so that it is said
+    /// again there.
+    pub fn revocation_group_forget(&self, device: &[u8], group: &[u8]) -> rusqlite::Result<()> {
+        self.conn.lock().execute(
+            "DELETE FROM revocation_groups WHERE device_id = ?1 AND group_id = ?2",
+            params![device, group],
+        )?;
+        Ok(())
+    }
+
     pub fn revocation_without_route(&self, device: &[u8]) -> rusqlite::Result<u32> {
         self.conn.lock().query_row(
             "SELECT COALESCE(SUM(without_route), 0) FROM revocation_groups WHERE device_id = ?1",

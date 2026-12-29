@@ -5421,6 +5421,7 @@ impl SseDecode for crate::api::profile::SyncView {
         let mut var_blocked =
             <Vec<crate::api::profile::BlockedDeviceView>>::sse_decode(deserializer);
         let mut var_failed = <Vec<String>>::sse_decode(deserializer);
+        let mut var_skipped = <u32>::sse_decode(deserializer);
         return crate::api::profile::SyncView {
             processed_envelopes: var_processedEnvelopes,
             more: var_more,
@@ -5429,6 +5430,7 @@ impl SseDecode for crate::api::profile::SyncView {
             waiting_in: var_waitingIn,
             blocked: var_blocked,
             failed: var_failed,
+            skipped: var_skipped,
         };
     }
 }
@@ -7030,6 +7032,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::profile::SyncView {
             self.waiting_in.into_into_dart().into_dart(),
             self.blocked.into_into_dart().into_dart(),
             self.failed.into_into_dart().into_dart(),
+            self.skipped.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -8160,6 +8163,7 @@ impl SseEncode for crate::api::profile::SyncView {
         <Vec<String>>::sse_encode(self.waiting_in, serializer);
         <Vec<crate::api::profile::BlockedDeviceView>>::sse_encode(self.blocked, serializer);
         <Vec<String>>::sse_encode(self.failed, serializer);
+        <u32>::sse_encode(self.skipped, serializer);
     }
 }
 

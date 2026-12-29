@@ -4330,8 +4330,8 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
   SyncView dco_decode_sync_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return SyncView(
       processedEnvelopes: dco_decode_u_32(arr[0]),
       more: dco_decode_bool(arr[1]),
@@ -4340,6 +4340,7 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
       waitingIn: dco_decode_list_String(arr[4]),
       blocked: dco_decode_list_blocked_device_view(arr[5]),
       failed: dco_decode_list_String(arr[6]),
+      skipped: dco_decode_u_32(arr[7]),
     );
   }
 
@@ -5783,6 +5784,7 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
     var var_waitingIn = sse_decode_list_String(deserializer);
     var var_blocked = sse_decode_list_blocked_device_view(deserializer);
     var var_failed = sse_decode_list_String(deserializer);
+    var var_skipped = sse_decode_u_32(deserializer);
     return SyncView(
       processedEnvelopes: var_processedEnvelopes,
       more: var_more,
@@ -5791,6 +5793,7 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
       waitingIn: var_waitingIn,
       blocked: var_blocked,
       failed: var_failed,
+      skipped: var_skipped,
     );
   }
 
@@ -7081,6 +7084,7 @@ class ArveilRustApiImpl extends ArveilRustApiImplPlatform
     sse_encode_list_String(self.waitingIn, serializer);
     sse_encode_list_blocked_device_view(self.blocked, serializer);
     sse_encode_list_String(self.failed, serializer);
+    sse_encode_u_32(self.skipped, serializer);
   }
 
   @protected
@@ -7493,6 +7497,7 @@ class ProfileImpl extends RustOpaque implements Profile {
 
   /// A later network failure can follow a durable local revocation. Always
   /// query devices again, and resume with sync rather than creating new state.
+  /// It reads the mailbox too: the next sync counts what was of no use.
   Future<void> revokeDevice({
     required String bootstrap,
     required String deviceId,

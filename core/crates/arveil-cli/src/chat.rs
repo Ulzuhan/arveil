@@ -409,10 +409,19 @@ fn render_change(change: StateChange) {
             "conversation {}: manifest sent{}",
             short_hex(&group_id, 4),
             match removal {
-                RemovalOutcome::Removed { epoch } => format!(", leaf removed (epoch {epoch})"),
-                RemovalOutcome::LeftToCommitter => ", removal left to the committer".into(),
-                RemovalOutcome::NotInGroup => String::new(),
+                RemovalOutcome::LeftToThisDevice => ", removal left to this device",
+                RemovalOutcome::LeftToCommitter => ", removal left to the committer",
+                RemovalOutcome::NotInGroup => "",
             }
+        ),
+        StateChange::ConversationSkipped { group_id, reason } => println!(
+            "incomplete: conversation {}: {reason}; the next sync tries again",
+            short_hex(&group_id, 4)
+        ),
+        StateChange::RemovalWaits { group_id } => println!(
+            "waiting: conversation {}: the revoked device changed it before, and whoever revoked \
+             it has not said if that counts; `chat remove` does not wait",
+            short_hex(&group_id, 4)
         ),
         StateChange::KeyPackagesReplenished {
             previous,
@@ -528,31 +537,37 @@ pub fn send_file(
 
 pub fn sync(data_dir: &Path, bootstrap: &str) -> Result<(), CliError> {
     let app = application(data_dir)?;
-    loop {
-        let result = app.sync(bootstrap).map_err(cli_error)?;
-        let more = result.more();
-        let mut changes = result.changes.iter();
-        let incomplete = changes.any(|c| matches!(c, StateChange::SyncStepFailed { .. }));
-        render(result);
-        // The next round tries again what this one could not do.
-        if more {
-            continue;
-        }
-        return if incomplete {
-            Err(CliError::Protocol("the sync is incomplete".into()))
-        } else {
-            Ok(())
-        };
-    }
+    let first = app.sync(bootstrap).map_err(cli_error)?;
+    go_on(&app, bootstrap, first)
 }
 
-pub fn revoke(data_dir: &Path, bootstrap: &str, device_id: &str) -> Result<(), CliError> {
-    render(
-        application(data_dir)?
-            .revoke_device(bootstrap, device_id)
-            .map_err(cli_error)?,
-    );
+/// Print what a sync did, sync again until nothing is left to read, and fail if
+/// something is left undone.
+fn go_on(app: &Application, bootstrap: &str, mut result: OperationResult) -> Result<(), CliError> {
+    // The next round tries again what this one could not do.
+    while result.more() {
+        render(result);
+        result = app.sync(bootstrap).map_err(cli_error)?;
+    }
+    let incomplete = result.changes.iter().any(|change| {
+        matches!(
+            change,
+            StateChange::SyncStepFailed { .. } | StateChange::ConversationSkipped { .. }
+        )
+    });
+    render(result);
+    if incomplete {
+        return Err(CliError::Protocol("the sync is incomplete".into()));
+    }
     Ok(())
+}
+
+/// Files wait for the next `chat sync`.
+pub fn revoke(data_dir: &Path, bootstrap: &str, device_id: &str) -> Result<(), CliError> {
+    let config = crate::commands::profile_config(data_dir)?.with_manual_attachments();
+    let app = crate::commands::open_with(config)?;
+    let revoked = app.revoke_device(bootstrap, device_id);
+    go_on(&app, bootstrap, revoked.map_err(cli_error)?)
 }
 
 pub fn list(data_dir: &Path) -> Result<(), CliError> {

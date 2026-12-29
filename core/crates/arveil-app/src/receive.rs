@@ -94,6 +94,9 @@ pub(crate) enum WaitReason {
     /// It stops the page, and is the first to be tried when it goes on.
     #[error("the device lists of the new devices have not been asked for")]
     NewDevices,
+    /// What this device keeps of the conversation cannot be read.
+    #[error("its conversation cannot be used")]
+    Unusable,
 }
 
 /// Why a page stopped before its end.
@@ -170,7 +173,7 @@ fn policy(error: &MlsError) -> Option<&PolicyError> {
 }
 
 /// Whether what failed was the store of this device.
-fn is_local(error: &MlsError) -> bool {
+pub(crate) fn is_local(error: &MlsError) -> bool {
     matches!(
         error,
         MlsError::GroupStorageError(_)
@@ -298,7 +301,10 @@ impl Waiting {
     /// It was opened with the keys of its conversation, and undone.
     fn opened(&self) -> bool {
         match self.reason {
-            WaitReason::FutureEpoch(_) | WaitReason::UnknownGroup | WaitReason::NewDevices => false,
+            WaitReason::FutureEpoch(_)
+            | WaitReason::UnknownGroup
+            | WaitReason::NewDevices
+            | WaitReason::Unusable => false,
             WaitReason::UnknownIdentity
             | WaitReason::CommitterBlocked(_)
             | WaitReason::CommitterRevoked(_)
@@ -398,6 +404,12 @@ impl Held {
         let place = self.entries.keys().find(|(_, id)| id == delivery_id)?;
         let place = place.clone();
         self.entries.remove(&place)
+    }
+
+    /// Whether a change by a revoked device waits for a conversation.
+    fn to_judge(&self, group: &[u8]) -> bool {
+        let mut waiting = self.entries.values().map(|entry| &entry.waiting);
+        waiting.any(|w| w.group == group && matches!(w.reason, WaitReason::CommitterRevoked(_)))
     }
 
     /// The conversations for which a change by a revoked device waits, and
@@ -556,6 +568,7 @@ impl Moves {
             | WaitReason::CommitterRevoked(_)
             | WaitReason::ListsUnchecked => group.is_some() || self.lists > entry.seen,
             WaitReason::NewDevices => true,
+            WaitReason::Unusable => false,
         }
     }
 }
@@ -621,6 +634,9 @@ fn follow(
                 break;
             }
             release(true, held, receiver, outcome)?;
+            if !held.to_judge(&group) {
+                break;
+            }
         }
     }
     Ok(())

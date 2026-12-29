@@ -960,7 +960,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get devicesGroupsWaitingHelp =>
-      'Sync to receive the changes. Removing it is up to the device that coordinates the group\'s changes; meanwhile, sending stays blocked for those who know about the revocation.';
+      'Sync to receive the changes, and to remove it where this device coordinates those of the group. Elsewhere, that is up to the device that does; meanwhile, sending stays blocked for those who know about the revocation.';
 
   @override
   String devicesNoticesPending(int count) {

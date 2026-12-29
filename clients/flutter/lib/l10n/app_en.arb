@@ -255,7 +255,7 @@
   "devicesRevocationAccepted": "Revocation accepted by the server",
   "devicesRevocationPending": "Revocation waiting to be published to the server",
   "devicesGroupsWaiting": "Local conversations still to remove it: {count}",
-  "devicesGroupsWaitingHelp": "Sync to receive the changes. Removing it is up to the device that coordinates the group's changes; meanwhile, sending stays blocked for those who know about the revocation.",
+  "devicesGroupsWaitingHelp": "Sync to receive the changes, and to remove it where this device coordinates those of the group. Elsewhere, that is up to the device that does; meanwhile, sending stays blocked for those who know about the revocation.",
   "devicesNoticesPending": "Notices waiting to be published: {count}",
   "devicesNoticesUnconfirmed": "Notices refused or expired without confirmation: {count}. Check with the other participants.",
   "devicesNoticesWithoutRoute": "Notices that could not be prepared for lack of a route: {count}. The routes need checking; they are not resent automatically.",

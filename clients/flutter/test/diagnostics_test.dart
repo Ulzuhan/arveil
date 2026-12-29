@@ -191,7 +191,9 @@ void main() {
           reason: 'PRIVATE-REASON /srv/SECRET-PATH/profile SECRET-HOST.example',
         ),
       );
-      MailLog.record(synced(rejected: 4, waiting: 2, waitingIn: secrets));
+      MailLog.record(
+        synced(rejected: 4, waiting: 2, waitingIn: secrets, skipped: 1),
+      );
       final report = await diagnosticReport(
         session,
         language: 'es',
@@ -207,7 +209,14 @@ void main() {
       expect(report, contains('conversations: 1'));
       expect(report, contains('active devices: 2'));
       expect(report, contains('identity kit: stale'));
-      expect(report, contains('messages discarded: 4\nmessages waiting: 2'));
+      expect(
+        report,
+        contains(
+          'messages discarded: 4\n'
+          'messages waiting: 2\n'
+          'conversations skipped: 1',
+        ),
+      );
       expect(report, contains('recent failures: transport:sync'));
       expect(report, contains('version: local build'));
       expect(report, contains('updates: none'));

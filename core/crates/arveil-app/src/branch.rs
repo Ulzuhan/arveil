@@ -70,10 +70,20 @@ fn effect<C: MlsConfig>(
     })
 }
 
-/// Among the messages that wait for a conversation, in the order of the
-/// mailbox, the changes to follow one after another from its present epoch,
-/// even if a revoked device made them. Empty if none counts. All of it in
-/// memory: nothing is stored.
+/// What the changes that wait for a conversation say to do.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Search {
+    /// The changes to follow one after another from the present epoch, by
+    /// delivery id. Empty if none counts.
+    pub follow: Vec<Vec<u8>>,
+    /// None counts, but one of these devices would still count if somebody who
+    /// went on after its change wrote.
+    pub undecided: Vec<Vec<u8>>,
+}
+
+/// Search among the messages that wait for a conversation, in the order of the
+/// mailbox, for the changes to follow even if a revoked device made them. All
+/// of it in memory: nothing is stored.
 ///
 /// They lead to where the next device that can change the group wrote. If it
 /// is this one, to where any other did who is in the present epoch and is not
@@ -84,7 +94,11 @@ pub(crate) fn to_follow<C: MlsConfig>(
     engine: &Engine<C>,
     group_id: &[u8],
     waiting: &[(&[u8], MlsMessage)],
-) -> Result<Vec<Vec<u8>>, CliError> {
+) -> Result<Search, CliError> {
+    let follow = |follow| Search {
+        follow,
+        undecided: Vec::new(),
+    };
     let start = engine
         .load_group_before_revocations(group_id)
         .map_err(storage_error("mls load"))?;
@@ -117,6 +131,7 @@ pub(crate) fn to_follow<C: MlsConfig>(
         })
     };
     let mut without_word = Vec::new();
+    let mut undecided = Vec::new();
     let mut tried = 0;
     let mut branches = VecDeque::from([(start, Vec::new())]);
     while let Some((group, path)) = branches.pop_front() {
@@ -130,14 +145,14 @@ pub(crate) fn to_follow<C: MlsConfig>(
             }
             tried += 1;
             if tried > MAX_TRIED {
-                return Ok(without_word);
+                break;
             }
             if !change {
                 match guarded(|| reading.process_incoming_message(message.clone())) {
                     Ok(Ok(ReceivedMessage::ApplicationMessage(written)))
                         if is_believed(&reading, written.sender_index) =>
                     {
-                        return Ok(path);
+                        return Ok(follow(path));
                     }
                     Ok(_) => {}
                     // MLS gave up half way: that copy may be damaged.
@@ -151,7 +166,7 @@ pub(crate) fn to_follow<C: MlsConfig>(
                 continue;
             };
             if epoch > present && is_believed(&group, commit.committer) {
-                return Ok(path);
+                return Ok(follow(path));
             }
             // It stays where it was if the change takes this device out.
             if next.current_epoch() == epoch {
@@ -171,13 +186,23 @@ pub(crate) fn to_follow<C: MlsConfig>(
                     Effect::OnlyRevokedOut if epoch == present && without_word.is_empty() => {
                         without_word.clone_from(&path);
                     }
+                    _ if epoch == present && !believed.is_empty() => {
+                        let author = group.member_at_index(commit.committer);
+                        undecided.extend(author.map(|author| device_id(&author).to_vec()));
+                    }
                     _ => {}
                 }
             }
             branches.push_back((next, path));
         }
     }
-    Ok(without_word)
+    if !without_word.is_empty() {
+        return Ok(follow(without_word));
+    }
+    Ok(Search {
+        follow: without_word,
+        undecided,
+    })
 }
 
 /// Whether a change that arrives when its epoch is gone, and that claims to be

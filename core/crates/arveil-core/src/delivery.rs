@@ -433,6 +433,40 @@ impl Delivery {
         Ok(n == 1)
     }
 
+    /// Record that another device of the same person has said in a
+    /// conversation that one with this credential is revoked. Call in the unit
+    /// that reads it.
+    ///
+    /// It goes with what was read, under the conversation in place of a
+    /// mailbox: the id of a conversation is longer, and everything else asks
+    /// for a mailbox. A table for it needs a new version of the profile.
+    pub fn record_told(
+        &self,
+        group_id: &[u8],
+        identity: &[u8],
+        credential_hash: &[u8],
+    ) -> Result<(), rusqlite::Error> {
+        self.conn.lock().execute(
+            "INSERT OR IGNORE INTO inbox (mailbox_id, delivery_id, seq, acked) VALUES (?1, ?2, 0, 1)",
+            params![group_id, [identity, credential_hash].concat()],
+        )?;
+        Ok(())
+    }
+
+    /// Whether [`Self::record_told`] was called for them.
+    pub fn was_told(
+        &self,
+        group_id: &[u8],
+        identity: &[u8],
+        credential_hash: &[u8],
+    ) -> Result<bool, rusqlite::Error> {
+        self.conn.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM inbox WHERE mailbox_id = ?1 AND delivery_id = ?2)",
+            params![group_id, [identity, credential_hash].concat()],
+            |r| r.get(0),
+        )
+    }
+
     /// Deliveries recorded but not yet ACKed to the relay.
     pub fn unacked(&self, mailbox_id: &[u8]) -> Result<Vec<Vec<u8>>, rusqlite::Error> {
         let conn = self.conn.lock();

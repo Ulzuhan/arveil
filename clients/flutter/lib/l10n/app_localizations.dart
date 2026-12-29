@@ -1613,7 +1613,7 @@ abstract class AppLocalizations {
   /// No description provided for @devicesGroupsWaitingHelp.
   ///
   /// In es, this message translates to:
-  /// **'Sincroniza para recibir los cambios. La retirada corresponde al dispositivo que coordina los cambios del grupo; mientras tanto, el envío permanece bloqueado en quienes conocen la revocación.'**
+  /// **'Sincroniza para recibir los cambios y para retirarlo donde este dispositivo coordine los del grupo. En las demás, la retirada corresponde al que los coordina; mientras tanto, el envío permanece bloqueado en quienes conocen la revocación.'**
   String get devicesGroupsWaitingHelp;
 
   /// No description provided for @devicesNoticesPending.

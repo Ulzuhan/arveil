@@ -322,9 +322,14 @@ pub fn verify_claimed_device(
 /// choose which root key to verify it under. [`accept_manifest`] then binds
 /// the body to that root, so a lie here cannot be believed.
 pub fn manifest_identity_unverified(signed_manifest: &[u8]) -> Option<Vec<u8>> {
+    manifest_unverified(signed_manifest).map(|body| body.identity_id)
+}
+
+/// What a manifest says, without verifying it: for one that was verified
+/// before, or that is about to be.
+pub fn manifest_unverified(signed_manifest: &[u8]) -> Option<DeviceManifest> {
     let so = signed::peek(signed_manifest).ok()?;
-    let body: DeviceManifest = ciborium::from_reader(so.body.as_slice()).ok()?;
-    Some(body.identity_id)
+    ciborium::from_reader(so.body.as_slice()).ok()
 }
 
 /// What a client remembers about the newest manifest it accepted.

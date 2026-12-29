@@ -37,7 +37,8 @@ class TamperTest(RigScenario):
         group = alice.start(bob, laptop)
         bob.sync(), laptop.sync()
         # Mallory has a second device, and names it with the id of Alice's in
-        # a conversation of their own with Bob. Then they retire it.
+        # a conversation of their own with Bob, where she is not. Then they
+        # retire it.
         mallory = self.rig.enroll("mallory", cli=self.rig.tampering_cli)
         spare = self.rig.link(mallory, "spare")
         line = spare.route.split(":")
@@ -51,10 +52,10 @@ class TamperTest(RigScenario):
                     for identity, revoked in rows if identity == person.identity}
 
         bob.sync()
-        self.assertEqual(owners(), {("alice", 0), ("mallory", 0)})
+        self.assertEqual(owners(), {("alice", 0)})
         mallory.revoke(spare)
         bob.sync()
-        self.assertEqual(owners(), {("alice", 0), ("mallory", 1)})
+        self.assertEqual(owners(), {("alice", 0)})
         # Alice still coordinates her conversation with Bob: he retires a
         # device of his own without taking her place.
         output = bob.revoke(laptop, ok=None)
@@ -63,6 +64,13 @@ class TamperTest(RigScenario):
         alice.remove(laptop)
         paused = self.paused(alice, bob, group=group)
         self.expect(not paused, paused)
+        # Alice comes to the other one, and Bob knows who she is.
+        [other] = mallory.conversations
+        mallory.add(alice)
+        bob.sync(), alice.sync()
+        self.assertEqual(owners(), {("alice", 0)})
+        paused = self.paused(mallory, bob, alice, group=other)
+        self.expect(not paused, paused)
 
     def test_a_message_goes_out_while_one_of_the_known_routes_works(self):
         alice, bob = self.rig.enroll("alice", "bob")
@@ -70,8 +78,8 @@ class TamperTest(RigScenario):
         # An older conversation of Bob's gives another route to Alice's mailbox.
         line = alice.route.split(":")
         line[7] = "00" * 32
-        mallory.start(bob, env={"ARVEIL_TAMPER": "roster=" + ":".join(line)})
-        bob.sync()
+        mallory.start(bob, alice, env={"ARVEIL_TAMPER": "roster=" + ":".join(line)})
+        bob.sync(), alice.sync()
         # Conversations are kept with the second in which they start.
         bob.change("UPDATE conversations SET created_at = created_at - 60")
         group = alice.start(bob)

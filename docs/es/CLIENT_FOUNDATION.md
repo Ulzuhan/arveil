@@ -301,11 +301,15 @@ que vincular un perfil nuevo con claves de dispositivo nuevas.
 El manifiesto, las marcas de revocación y el registro de progreso se guardan
 en una transacción. Reintentar reutiliza la revocación existente sin firmar otra
 versión por haber perdido una respuesta. Cada conversación registra su aviso
-junto al estado MLS y los sobres cifrados de salida. El coordinador autorizado
-retira la hoja localmente; otros coordinadores deben aplicar la retirada por
-separado (sigue disponible `chat remove` en la CLI). La sincronización normal
-reanuda revocaciones confirmadas, publica el manifiesto más reciente antes que
-los sobres y reutiliza bytes e identificadores de entrega. Sincronización y
+junto al estado MLS y los sobres cifrados de salida. Al final de una
+sincronización que ha leído todo el buzón, el dispositivo de esta persona que sea
+el coordinador autorizado retira en un solo cambio todas las hojas revocadas; un
+coordinador de otra persona debe aplicar la retirada por separado (sigue
+disponible `chat remove` en la CLI). La sincronización normal reanuda
+revocaciones confirmadas, publica el manifiesto más reciente antes que nada y
+reutiliza bytes e identificadores de entrega. Una conversación que falla no
+detiene la publicación ni las demás; la siguiente sincronización lo intenta de
+nuevo. Sincronización y
 revocación se excluyen entre sí; las consultas locales siguen respondiendo.
 
 La interfaz distingue revocación local, aceptación del relay, conversaciones
@@ -590,11 +594,14 @@ Evidencia:
   cambio del grupo lo dice hasta que se puedan leer. Incompleto significa que se
   leyó el buzón y el servidor rechazó otra parte de la sincronización; cuál se
   anota en el informe de diagnóstico. También lo dice la página Dispositivos, y
-  `chat sync` termina entonces con un error. Una conversación también nombra a
-  quienes tienen un dispositivo con el buzón lleno. Cuando es propio, la lista
-  de chats dice que se abra Arveil en él o se revoque, y lleva hasta allí desde
-  el perfil administrador. Los avisos de esa lista se desplazan con los
-  chats y no se muestran durante una búsqueda.
+  `chat sync` y `device revoke` terminan entonces con un error. También lo hacen
+  cuando a una conversación no se le ha podido comunicar una revocación o
+  retirar el dispositivo revocado; la app las cuenta en el informe de
+  diagnóstico. Una conversación también nombra a quienes tienen un dispositivo
+  con el buzón lleno. Cuando es propio, la lista de chats dice que se abra
+  Arveil en él o se revoque, y lleva hasta allí desde el perfil administrador.
+  Los avisos de esa lista se desplazan con los chats y no se muestran durante
+  una búsqueda.
 
 Evidencia:
 
@@ -974,8 +981,9 @@ dispositivo y lo guarda con el diálogo nativo (`arveil-diagnostic.txt`).
   perfil está abierto, la fase del alta, si el dispositivo administra o está
   vinculado, el número de conversaciones y de dispositivos activos, el estado
   del kit, el nivel de claves para grupos nuevos, cuántos mensajes se han
-  descartado desde que se abrió la app y cuántos esperan en el servidor, y los
-  códigos de los últimos fallos.
+  descartado desde que se abrió la app y cuántos esperan en el servidor, cuántas
+  conversaciones dejó pendientes la última sincronización, y los códigos de los
+  últimos fallos.
 - **Códigos de fallo:** tipo y operación («transport:sync»), nunca el mensaje
   ni el motivo, que pueden llevar rutas, direcciones o texto remoto. Una
   operación que no sea un nombre simple se registra como «unknown». Se guardan

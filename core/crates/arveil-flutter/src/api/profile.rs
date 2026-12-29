@@ -225,6 +225,9 @@ pub struct SyncView {
     pub blocked: Vec<BlockedDeviceView>,
     /// The parts of the sync that the relay refused, by name.
     pub failed: Vec<String>,
+    /// Conversations that could not hear of a revoked device, or lose it, in
+    /// this sync. The next one tries again.
+    pub skipped: u32,
 }
 
 pub struct BlockedDeviceView {
@@ -1115,11 +1118,16 @@ impl Profile {
 
     /// A later network failure can follow a durable local revocation. Always
     /// query devices again, and resume with sync rather than creating new state.
+    /// It reads the mailbox too: the next sync counts what was of no use.
     pub fn revoke_device(&self, bootstrap: String, device_id: String) -> Result<(), CommandError> {
-        self.inner
-            .revoke_device(&bootstrap, &device_id)
-            .map_err(command_error)?;
-        Ok(())
+        let revoked = self.inner.revoke_device(&bootstrap, &device_id);
+        let read = match &revoked {
+            Ok(result) => result,
+            Err(error) => error.partial_result(),
+        };
+        self.untold
+            .fetch_add(sync_view(read).rejected, AtomicOrdering::AcqRel);
+        revoked.map(|_| ()).map_err(command_error)
     }
 
     pub fn save_contact(
@@ -1770,6 +1778,7 @@ fn sync_view(result: &arveil_app::OperationResult) -> SyncView {
         waiting_in: Vec::new(),
         blocked: Vec::new(),
         failed: Vec::new(),
+        skipped: 0,
     };
     for change in &result.changes {
         match change {
@@ -1800,6 +1809,7 @@ fn sync_view(result: &arveil_app::OperationResult) -> SyncView {
             arveil_app::StateChange::SyncStepFailed { step, .. } => {
                 view.failed.push(step.name().into());
             }
+            arveil_app::StateChange::ConversationSkipped { .. } => view.skipped += 1,
             _ => {}
         }
     }
@@ -2315,6 +2325,10 @@ mod tests {
                     step: arveil_app::SyncStep::KeyPackages,
                     reason: "reason".into(),
                 },
+                arveil_app::StateChange::ConversationSkipped {
+                    group_id: vec![1],
+                    reason: "reason".into(),
+                },
                 blocked(true, 1),
                 blocked(true, 4),
                 blocked(false, 5),
@@ -2327,7 +2341,10 @@ mod tests {
             .map(|b| (&*b.group_id, &*b.identity_id, &*b.device_id, b.own))
             .collect();
         assert_eq!(whose, [("01", "02", "03", true), ("04", "02", "03", false)]);
-        assert_eq!(view.failed, ["key-packages"]);
+        assert_eq!(
+            (view.failed, view.skipped),
+            (vec!["key-packages".into()], 1)
+        );
     }
 
     #[test]

@@ -266,8 +266,8 @@ impl Client {
         Ok(())
     }
 
-    /// A conversation just joined from a Welcome waits for an answer until
-    /// its roster says a contact started it.
+    /// A conversation just joined from a Welcome waits for an answer, unless
+    /// the roster of whoever started it says that it needs none.
     pub fn request_open(&self, group_id: &[u8]) -> Result<(), ClientError> {
         self.conn.lock().execute(
             "UPDATE conversations SET request = 1 WHERE group_id = ?1 AND request IS NULL",
@@ -302,7 +302,7 @@ impl Client {
         }))
     }
 
-    /// Who started a conversation, as its first roster says. Set once.
+    /// Who started a conversation, by the first roster that says so. Set once.
     pub fn request_set_from(&self, group_id: &[u8], identity: &[u8]) -> Result<(), ClientError> {
         self.conn.lock().execute(
             "UPDATE conversations SET request_from = ?2 WHERE group_id = ?1 AND request_from IS NULL",
