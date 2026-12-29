@@ -134,6 +134,18 @@ The prototype profile allows a single coordinator per group to serialize commits
 
 **Implemented committer rule (M2.4).** The fixed coordinator is replaced by a deterministic successor, resolving [v0.3 review §3.1](REVIEW-v0.3.md#31-single-commit-coordinator). The `GroupPolicy` GroupContext extension (type `0xF000`, version 2) carries the creator's leaf for the record; the rule every member applies is that the authorized committer is the **lowest leaf that is not known to be revoked**. A device may displace the leaves below it only by removing them in the same commit, and only when each of them was revoked by a manifest that member verified under that identity's own root. The question is about the member of that group: what another conversation says about the same device id, under another identity, does not count. There is no election and no relay sequencing: losing the group's creator no longer means recreating the group. A member that has not yet seen the revoking manifest does not apply the successor's commit, which [waits at the relay](#what-a-client-does-with-each-envelope) until this member has that manifest, rather than trusting the commit's own claim.
 
+**Implemented changes of a revoked device.** What a device changed before its revocation still counts, and neither the change nor the relay proves which came first. So whoever knows of the revocation does not apply such a change on arrival: it [waits at the relay](#what-a-client-does-with-each-envelope), and any other valid change of that epoch, such as the one that removes the device, goes first. The next authorized committer decides, once it has checked in that sync the device list of everybody in the conversation. It applies the change in two cases:
+
+- Another member of that epoch, not known to be revoked, wrote or changed something after it. Whoever knows of a revocation pauses sending while that leaf is in the group, so that member followed the change without knowing of it. The word of the device that made the change does not count, nor that of anybody it added, nor that of a device whose route has not arrived, since there is no way to tell if it is revoked.
+- All that the change does is remove devices known to be revoked.
+
+It never applies one that removes anybody else. The other members go where the next committer goes: once they have checked the same lists, they apply the change if they have something that it wrote or changed after it. This has limits:
+
+- Until the next committer writes or changes something after the change, the others do not read what was written after it. If the next committer knows of the revocation, the first thing it can do is remove the device. If the change expires at the relay before that, the others cannot go on in that conversation and need a new one.
+- If the next committer removes the revoked device without having applied its change, the rest do not read what was written after that change, and whoever did apply it is left apart and [is told so](#what-a-client-does-with-each-envelope). A device that only that change added does not receive the removal: it stays paused, without that notice, and needs a new conversation. It is therefore better to revoke a device once the others have read the last members that it added.
+- If the leaf of the revoked device was already given to another one when an old change of the first arrives, the conversation says that messages were lost, although none were.
+- What a member writes after a change is a sign of when it was made, not a proof. A member that agrees with whoever holds the revoked device can make the next committer accept somebody that this device adds, but not a removal of anybody.
+
 **Implemented content of a change.** A commit adds members, removes them or only renews the committer's keys, and it carries its own proposals. Every member refuses one that names a proposal sent before it, or that has one of any other kind: update, pre-shared key, reinitialization, external join, group context extensions or a custom type. It does so whoever the committer is, so the policy of a group stays as it was created. No client sends a proposal on its own. One that arrives is refused and is not kept with the group, because MLS would put it in the committer's next change and, until then, would let no member that has it write.
 
 **Preparation and acceptance:** generating a Commit is not the same as accepting it, nor does it authorize sending its Welcome. Persist the pending candidate, select the canonical commit per epoch and merge afterwards; release the Welcome only once acceptance is established. This is distinct from advancing the ratchet when encrypting application messages. [RFC 9420, section 14](https://www.rfc-editor.org/rfc/rfc9420#section-14).
@@ -144,7 +156,7 @@ A bounded local log of authenticated commits and checkpoints is kept for offline
 
 A repeated valid commit is deduplicated. A message from a future epoch waits at the relay, [within limits](#what-a-client-does-with-each-envelope), until the missing commits are obtained. If they are definitively missing, a rejoin with new keys is required; never skip epochs by inventing state. Messages from old epochs are only accepted within the explicit window of retained secrets and according to the revocation policy.
 
-Two incompatible commits for the same parent trigger `fork_suspected`: stop sending, preserve evidence and verify with participants. The coordinator cannot undo a commit already used to send messages by rolling back locally. Loss of the coordinator still allows sending application messages in a valid state, but blocks membership changes; recovery in the initial profile consists of creating a new group with re-verified participants and keeping the previous one as an archive. There is no automatic election. This limitation must be visible in the UI.
+Two incompatible commits for the same parent trigger `fork_suspected`: stop sending, preserve evidence and verify with participants. The prototype does not do all of that yet: it refuses what comes from the other branch and [the conversation says that messages were lost](#what-a-client-does-with-each-envelope), but it goes on sending. The coordinator cannot undo a commit already used to send messages by rolling back locally. Loss of the coordinator still allows sending application messages in a valid state, but blocks membership changes; recovery in the initial profile consists of creating a new group with re-verified participants and keeping the previous one as an archive. There is no automatic election. This limitation must be visible in the UI.
 
 **Removal of the coordinator:** MLS requires that a remaining member remove whoever leaves. Since the profile restricts who can make commits, it does not resolve the removal of the coordinator itself within the same group. The conservative decision for the prototype is to create a new group without that device, re-verify participants and archive the previous one; a revoked coordinator never authorizes its own recovery. A cooperative role handover requires separate design and testing. [RFC 9750, section 6.1](https://www.rfc-editor.org/rfc/rfc9750#section-6.1).
 
@@ -196,7 +208,7 @@ Each mailbox goes its own way: what happens with one keeps neither the others fr
 
 An application says whose mailbox is full, once per operation: its device has stopped reading its mail. For another device of the same person, it also says where to revoke it.
 
-The relay may also refuse the other parts of a sync: publishing a revocation, giving the device lists, or keeping key packages. The sync says which, goes on to read the mailbox, and the next one tries again. Without the device lists, a group change that this device cannot explain waits for them.
+The relay may also refuse the other parts of a sync: publishing a revocation, giving the device lists, or keeping key packages. The sync says which, goes on to read the mailbox, and the next one tries again. Without the device lists, a group change that this device cannot explain waits for them. When this device learns of another one while it reads the mailbox, it asks in the same sync for the list of the identity that has it, before it applies the next change of that conversation.
 
 ### What a client does with each envelope
 
@@ -208,13 +220,15 @@ An envelope is applied, refused or left waiting, and none of the three keeps the
 | Delivery ID already recorded | Acknowledged again, with no other effect |
 | Device list already superseded; unknown kind of event; message of a declined conversation | Read, with no effect |
 | Envelope that does not open, or that holds something other than an MLS message; content that cannot be read | Refused |
-| Invalid signature or encryption; message that MLS cannot process; key already used; message of this same device; epoch whose keys are no longer kept | Refused |
+| Invalid signature; message that MLS cannot process; key already used; message of this same device; epoch whose keys are no longer kept | Refused |
 | Invitation whose one-time key this device no longer has, to a conversation it is already in, or whose identifier is not 32 bytes long; message of an unknown conversation with such an identifier | Refused; the conversation it already has does not change |
 | Device list with the number of another one, that does not follow the last one, or not signed by its identity | Refused |
 | Message that skips more than 1,024 messages of the same device | Refused, and the conversation says once per epoch that messages were lost |
+| Message of an epoch whose keys are kept, or group change of the present one, that was made with other keys; group change of an epoch already left that this device should have followed instead of the one it did | Refused, and the conversation says once per epoch that messages were lost: part of the group went on along another branch |
 | Proposal on its own; group change that names one, or that has [anything but members to add or remove](#changes-ordering-and-partitions) | Refused |
 | Any other group change that the group policy does not allow, including one that skips this same device | Refused, if in this sync the relay answered with the device list of everybody in the conversation; otherwise it waits, since a revocation may be missing |
 | Group change from a device that has below it the leaf of another device not known to be revoked | Waits for the device list that revokes that one |
+| Group change from a device known to be revoked | Waits until it is known [whether it still counts](#changes-ordering-and-partitions), or until another change of that epoch is applied |
 | Message of a later epoch | Waits for the group changes before it |
 | Message of an unknown conversation | Waits for its invitation |
 | Device list of an unknown identity | Waits for the route of one of its devices |
@@ -227,14 +241,14 @@ Whoever knows a route can send useless envelopes to it, so refusing them does no
 | Scope | Limit |
 |---|---|
 | Each conversation of the profile | 500 envelopes or 16 MiB |
-| Of those, the ones that wait for a route or a device list, which every sync opens again | 64 envelopes |
+| Of those, the ones that wait for a route or a device list, or are changes of a revoked device, which every sync opens again | 64 envelopes |
 | Each unknown conversation | 64 envelopes |
 | All unknown conversations together | 128 envelopes |
 | The whole mailbox | 800 envelopes or 64 MiB |
 
 Beyond a limit, the oldest envelope of the conversation that holds the most in that scope is refused, so that none loses its envelopes because of another that holds more. The 64 oldest group changes of each conversation of the profile go only when that conversation has nothing else waiting, because without one of them this device cannot go on in the group. If the refused envelope belongs to a conversation of the profile, the conversation says that messages were lost.
 
-The notice of lost messages names who wrote them only if the message is of the present epoch and every other device in the conversation is known to belong to one same person.
+The notice of lost messages names who wrote them only for a message of the present epoch that skips too many, and only if every other device in the conversation is known to belong to one same person.
 
 ### Channel frame catalog
 

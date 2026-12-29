@@ -16,13 +16,17 @@ pub(crate) fn give_up_on(event_id: &[u8]) {
 }
 
 /// What an envelope is for the receiver of these tests.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Text(u64),
     /// The change that leads to an epoch.
     Change(u64),
     /// The same, from a device that this one accepts only with a newer list.
     ChangeOfSuccessor(u64),
+    /// The same, from a revoked device, which counts if a word follows it.
+    ChangeOfRevoked(u64),
+    /// Written after an epoch by somebody whose word counts.
+    Word(u64),
     Invitation,
     /// A newer device list.
     List,
@@ -45,6 +49,12 @@ struct Groups {
     history: Vec<Vec<u8>>,
     refused: Vec<(Vec<u8>, RejectReason)>,
     tries: HashMap<Vec<u8>, usize>,
+    /// The changes of revoked devices that count.
+    followed: HashSet<Vec<u8>>,
+    /// Among how many envelopes it was asked to find them, each time.
+    asked: Vec<usize>,
+    /// The conversation with devices whose lists were not asked for.
+    new: Option<u8>,
     /// The envelope that this device cannot store.
     full_at: Option<Vec<u8>>,
 }
@@ -93,7 +103,7 @@ impl Receiver for Groups {
             Ok(Verdict::Waiting(Waiting {
                 group: vec![group],
                 known: epoch.is_some(),
-                change: matches!(kind, Change(_) | ChangeOfSuccessor(_)),
+                change: matches!(kind, Change(_) | ChangeOfSuccessor(_) | ChangeOfRevoked(_)),
                 reason,
             }))
         };
@@ -109,16 +119,28 @@ impl Receiver for Groups {
                 StateChange::ConversationJoined { group_id, epoch: 1 }
             }
             (_, None) => return wait(WaitReason::UnknownGroup),
-            (Text(needed), Some(epoch)) if needed > epoch => {
+            (Text(needed) | Word(needed), Some(epoch)) if needed > epoch => {
                 return wait(WaitReason::FutureEpoch(needed));
             }
-            (Change(next) | ChangeOfSuccessor(next), Some(epoch)) if next > epoch + 1 => {
+            (Change(next) | ChangeOfSuccessor(next) | ChangeOfRevoked(next), Some(epoch))
+                if next > epoch + 1 =>
+            {
                 return wait(WaitReason::FutureEpoch(next - 1));
             }
+            (Change(next) | ChangeOfRevoked(next), Some(epoch)) if next <= epoch => {
+                return Ok(Verdict::Rejected {
+                    group: Some(group_id),
+                    reason: RejectReason::OldEpoch(next - 1),
+                });
+            }
+            (ChangeOfRevoked(_), _) if !self.followed.contains(&item.delivery_id) => {
+                return wait(WaitReason::CommitterRevoked(0));
+            }
+            (Change(_), _) if self.new == Some(group) => return wait(WaitReason::NewDevices),
             (ChangeOfSuccessor(_), _) if !self.listed => {
                 return wait(WaitReason::CommitterBlocked(0));
             }
-            (Change(epoch) | ChangeOfSuccessor(epoch), _) => {
+            (Change(epoch) | ChangeOfSuccessor(epoch) | ChangeOfRevoked(epoch), _) => {
                 self.epochs.insert(group, epoch);
                 StateChange::CommitApplied {
                     group_id,
@@ -142,7 +164,7 @@ impl Receiver for Groups {
                     already_known: false,
                 }
             }
-            (Text(_), _) => StateChange::MessageReceived {
+            (Text(_) | Word(_), _) => StateChange::MessageReceived {
                 group_id,
                 event_id: item.delivery_id.clone(),
                 body: Vec::new(),
@@ -164,11 +186,38 @@ impl Receiver for Groups {
             .push((item.delivery_id.clone(), reason.clone()));
         Ok(())
     }
+
+    fn to_follow(
+        &mut self,
+        group: &[u8],
+        waiting: &[&EnvelopeItem],
+    ) -> Result<Vec<Vec<u8>>, CliError> {
+        self.asked.push(waiting.len());
+        let of = |item: &EnvelopeItem| self.sent[&item.delivery_id];
+        assert!(waiting.iter().all(|item| of(item).0 == group[0]));
+        let mut epoch = self.epochs[&group[0]];
+        let mut path = Vec::new();
+        // The change of somebody else, only where there is no other.
+        let next = |epoch| {
+            let find = |kind| waiting.iter().find(|item| of(item).1 == kind);
+            find(ChangeOfRevoked(epoch)).or_else(|| find(Change(epoch)))
+        };
+        while let Some(change) = next(epoch + 1) {
+            epoch += 1;
+            path.push(change.delivery_id.clone());
+            let mut words = waiting.iter();
+            if words.any(|item| matches!(of(item).1, Word(at) if at == epoch)) {
+                self.followed.extend(path.iter().cloned());
+                return Ok(path);
+            }
+        }
+        Ok(Vec::new())
+    }
 }
 
 fn run(groups: &mut Groups, held: &mut Held, page: Vec<EnvelopeItem>) -> PageOutcome {
     let mut outcome = PageOutcome::default();
-    process_page(page, held, groups, &mut outcome).unwrap();
+    process_page(&mut page.into(), held, groups, &mut outcome).unwrap();
     outcome
 }
 
@@ -270,6 +319,113 @@ fn a_device_list_brings_in_a_change_and_what_follows_it() {
 }
 
 #[test]
+fn a_change_by_a_revoked_device_counts_if_somebody_wrote_after_it() {
+    let read = |pages: &[&[Kind]]| {
+        let mut groups = known(1);
+        let mut held = Held::default();
+        let mut seqs = 1..;
+        for kinds in pages {
+            let page = kinds.iter().zip(&mut seqs);
+            let page = page.map(|(kind, seq)| groups.send(seq, 1, *kind));
+            let page = page.collect();
+            run(&mut groups, &mut held, page);
+        }
+        let refused: Vec<_> = groups.refused.into_iter().map(|(id, _)| id).collect();
+        (groups.history, refused, held_ids(&held))
+    };
+    let nothing = || ids([]);
+    let one = ChangeOfRevoked(2);
+    let two = ChangeOfRevoked(3);
+    let found = read(&[&[one, Text(2)]]);
+    assert_eq!(found, (nothing(), nothing(), ids([1, 2])));
+    let found = read(&[&[one, Text(2), Word(2)]]);
+    assert_eq!(found, (ids([1, 2, 3]), nothing(), nothing()));
+    // In whatever page each one comes.
+    let found = read(&[&[Word(2)], &[Text(1), one], &[Text(2)]]);
+    assert_eq!(found, (ids([2, 3, 1, 4]), nothing(), nothing()));
+    // As many as it made, each with what was written after it: the next one
+    // may take out who wrote that. Any other change comes too late.
+    let found = read(&[&[one, Change(3), Text(2), two, Text(3)], &[Word(3)]]);
+    assert_eq!(found, (ids([1, 3, 4, 5, 6]), ids([2]), nothing()));
+    // But not those after the last word.
+    let found = read(&[&[one, two, Text(3), Word(2)]]);
+    assert_eq!(found, (ids([1, 4]), nothing(), ids([2, 3])));
+    // The change of somebody else goes first in the same page.
+    let found = read(&[&[one, Word(2), Change(2)]]);
+    assert_eq!(found, (ids([3, 2]), ids([1]), nothing()));
+}
+
+#[test]
+fn what_did_not_help_a_change_to_count_is_not_looked_at_again() {
+    let mut groups = known(1);
+    groups.epochs.insert(2, 1);
+    let mut held = Held::default();
+    let mut asked = |kinds: &[(u64, u8, Kind)]| {
+        let page = kinds.iter();
+        let page = page.map(|(seq, group, kind)| groups.send(*seq, *group, *kind));
+        let page = page.collect();
+        run(&mut groups, &mut held, page);
+        std::mem::take(&mut groups.asked)
+    };
+    assert_eq!(asked(&[(1, 1, Text(2)), (2, 1, Text(2))]), []);
+    assert_eq!(asked(&[(3, 1, ChangeOfRevoked(2))]), [3]);
+    // The change, and what is new.
+    assert_eq!(asked(&[(4, 1, Text(2)), (5, 1, Text(3))]), [3]);
+    assert_eq!(asked(&[(6, 1, Text(1)), (7, 2, Text(2))]), []);
+    // Another change, or a newer list, can make a difference for all of it.
+    assert_eq!(asked(&[(8, 1, ChangeOfRevoked(3))]), [6]);
+    assert_eq!(asked(&[(9, 2, List)]), [6]);
+    // The second change is asked about when its turn comes.
+    assert_eq!(asked(&[(10, 1, Word(2))]), [3, 2]);
+}
+
+#[test]
+fn a_change_that_cannot_be_applied_in_the_end_stops_nobody() {
+    /// It always finds the first one, and never accepts it.
+    struct Never(usize);
+    impl Receiver for Never {
+        fn receive(&mut self, item: &EnvelopeItem) -> Result<Verdict, CliError> {
+            self.0 += 1;
+            let reason = match item.seq {
+                1 => WaitReason::CommitterRevoked(0),
+                _ => WaitReason::FutureEpoch(2),
+            };
+            Ok(Verdict::Waiting(Waiting {
+                group: vec![1],
+                known: true,
+                change: item.seq == 1,
+                reason,
+            }))
+        }
+        fn discard(
+            &mut self,
+            _: &EnvelopeItem,
+            _: Option<&[u8]>,
+            _: &RejectReason,
+        ) -> Result<(), CliError> {
+            panic!("nothing is refused here")
+        }
+        fn to_follow(&mut self, _: &[u8], _: &[&EnvelopeItem]) -> Result<Vec<Vec<u8>>, CliError> {
+            Ok(ids([1, 2]))
+        }
+    }
+    let mut groups = known(1);
+    let mut held = Held::default();
+    let mut receiver = Never(0);
+    for seq in 1..=300 {
+        let mut page = vec![groups.send(seq, 1, Junk)].into();
+        process_page(
+            &mut page,
+            &mut held,
+            &mut receiver,
+            &mut PageOutcome::default(),
+        )
+        .unwrap();
+    }
+    assert_eq!((receiver.0, held.len()), (300 + 300, 300));
+}
+
+#[test]
 fn what_was_recorded_before_is_acknowledged_again() {
     let mut groups = known(1);
     let mut held = Held::default();
@@ -291,13 +447,46 @@ fn a_device_that_cannot_store_stops_and_keeps_what_it_did() {
         groups.send(2, 1, Text(1)),
         groups.send(3, 1, Text(1)),
     ];
+    let mut page = page.into();
     groups.full_at = Some(id(2));
     let mut outcome = PageOutcome::default();
-    let error = process_page(page, &mut held, &mut groups, &mut outcome).unwrap_err();
+    let stop = process_page(&mut page, &mut held, &mut groups, &mut outcome).unwrap_err();
+    let Stop::Failed(error) = stop else {
+        panic!("no device is new");
+    };
     assert_eq!(error.kind(), FailureKind::NoSpace);
     assert_eq!((outcome.applied, outcome.ack), (1, ids([1])));
     assert_eq!(groups.history, ids([1]));
     assert!(groups.refused.is_empty());
+}
+
+#[test]
+fn a_page_stops_before_a_change_with_new_devices_and_goes_on_there() {
+    let mut groups = known(1);
+    let mut held = Held::default();
+    let revoked = MAX_OPENED as u64;
+    let mut page: Vec<_> = (1..=revoked)
+        .map(|seq| groups.send(seq, 1, ChangeOfRevoked(2)))
+        .collect();
+    page.push(groups.send(revoked + 1, 1, Change(2)));
+    page.push(groups.send(revoked + 2, 1, Text(2)));
+    page.push(groups.send(revoked + 3, 1, Text(1)));
+    let mut page = page.into();
+    let mut outcome = PageOutcome::default();
+    groups.new = Some(1);
+    // It takes the place of nothing, and stopping does not count as a try.
+    for _ in 0..=MAX_TRIES {
+        let stop = process_page(&mut page, &mut held, &mut groups, &mut outcome).unwrap_err();
+        assert!(matches!(stop, Stop::NewDevices), "{stop:?}");
+        assert_eq!((page.len(), held.len()), (2, MAX_OPENED + 1));
+    }
+    assert!(outcome.ack.is_empty());
+    groups.new = None;
+    process_page(&mut page, &mut held, &mut groups, &mut outcome).unwrap();
+    assert_eq!(groups.history, ids(revoked + 1..=revoked + 3));
+    let old = |(_, reason): &(_, RejectReason)| *reason == RejectReason::OldEpoch(1);
+    assert!(groups.refused.iter().all(old), "{:?}", groups.refused);
+    assert_eq!((groups.refused.len(), held.len()), (MAX_OPENED, 0));
 }
 
 #[test]
@@ -343,7 +532,10 @@ fn what_every_sync_has_to_open_again_has_little_room() {
         groups.send(3, 1, Change(3)),
     ];
     let changes = MAX_OPENED as u64 + 1;
-    page.extend((4..4 + changes).map(|seq| groups.send(seq, 1, ChangeOfSuccessor(2))));
+    page.extend((4..4 + changes).map(|seq| match seq % 2 {
+        0 => groups.send(seq, 1, ChangeOfSuccessor(2)),
+        _ => groups.send(seq, 1, ChangeOfRevoked(2)),
+    }));
     run(&mut groups, &mut held, page);
     // First what is not a change, then the newest changes. What waits for a
     // later epoch does not count.
@@ -513,13 +705,22 @@ fn an_envelope_is_not_tried_without_end() {
         ) -> Result<(), CliError> {
             panic!("nothing is refused here")
         }
+        fn to_follow(&mut self, _: &[u8], _: &[&EnvelopeItem]) -> Result<Vec<Vec<u8>>, CliError> {
+            panic!("no change is of a revoked device")
+        }
     }
     // Nor is it tried again when nothing new was applied.
     for (routes, tries) in [(50, usize::from(MAX_TRIES)), (2, 2)] {
         let mut held = Held::default();
         let mut receiver = Never { tries: 0, routes };
-        let page = (1..=50).map(|seq| groups.send(seq, 1, List)).collect();
-        process_page(page, &mut held, &mut receiver, &mut PageOutcome::default()).unwrap();
+        let mut page = (1..=50).map(|seq| groups.send(seq, 1, List)).collect();
+        process_page(
+            &mut page,
+            &mut held,
+            &mut receiver,
+            &mut PageOutcome::default(),
+        )
+        .unwrap();
         assert_eq!((receiver.tries, held.len()), (tries, 1));
     }
 }
@@ -543,6 +744,7 @@ const CONTEXT: MlsContext = MlsContext {
     group_epoch: 4,
     own_leaf: 2,
     manifests_fresh: true,
+    divided: false,
 };
 
 fn refused(error: MlsError, context: MlsContext) -> RejectReason {
@@ -577,6 +779,12 @@ fn a_message_of_an_epoch_to_come_waits_and_one_of_an_epoch_gone_does_not() {
         assert_eq!(waits(error(), at(5)), WaitReason::FutureEpoch(5));
         assert_eq!(refused(error(), at(3)), RejectReason::OldEpoch(3));
         assert_eq!(refused(error(), at(4)), RejectReason::OldEpoch(4));
+        // Unless it is a change that this device should have followed.
+        let divided = MlsContext {
+            divided: true,
+            ..at(3)
+        };
+        assert_eq!(refused(error(), divided), RejectReason::Divided(3));
     }
     // Whatever else is wrong with it is known when its epoch arrives.
     let forbidden = by_policy(PolicyError::ExternalCommit);
@@ -617,6 +825,15 @@ fn a_forbidden_change_is_refused_once_the_lists_are_checked() {
         let reason = refused(error(), CONTEXT);
         assert!(matches!(reason, RejectReason::Policy(_)), "{reason:?}");
         assert_eq!(waits(error(), unchecked), WaitReason::ListsUnchecked);
+    }
+    // What shows that it came before its revocation can always arrive too.
+    for context in [CONTEXT, unchecked] {
+        let revoked = PolicyError::RevokedCommitter {
+            committer: 1,
+            direction: CommitDirection::Receive,
+        };
+        let reason = waits(by_policy(revoked), context);
+        assert_eq!(reason, WaitReason::CommitterRevoked(1));
     }
     // The list that revokes another device can always arrive.
     for context in [CONTEXT, unchecked] {
@@ -707,12 +924,16 @@ fn the_rest_is_refused_by_its_name() {
             MlsError::CantProcessMessageFromSelf,
             "CantProcessMessageFromSelf",
         ),
-        (MlsError::InvalidMembershipTag, "InvalidMembershipTag"),
     ] {
         assert_eq!(refused(error, CONTEXT), RejectReason::Mls(name.into()));
     }
     let reason = waits(MlsError::GroupNotFound, CONTEXT);
     assert_eq!(reason, WaitReason::UnknownGroup);
+    // Its epoch has the same number, and other keys.
+    assert_eq!(
+        refused(MlsError::InvalidMembershipTag, CONTEXT),
+        RejectReason::Divided(4)
+    );
 }
 
 #[test]

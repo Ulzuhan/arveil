@@ -81,6 +81,8 @@ impl MlsIdentity {
 /// One mls-rs client over the shared connection.
 pub struct Engine<C: MlsConfig> {
     client: Client<C>,
+    /// The same client, for changes from before a revocation.
+    before_revocations: Client<C>,
     groups: SqliteGroupStore,
 }
 
@@ -88,19 +90,26 @@ pub struct Engine<C: MlsConfig> {
 /// type is a long builder chain; callers never name it.
 pub fn open(conn: SharedConn, identity: MlsIdentity) -> Engine<impl MlsConfig> {
     let groups = SqliteGroupStore::new(conn.clone());
-    let client = Client::builder()
-        .identity_provider(BasicIdentityProvider)
-        .crypto_provider(RustCryptoProvider::default())
-        .mls_rules(PolicyRules::new(conn.clone()))
-        .group_state_storage(groups.clone())
-        .key_package_repo(SqliteKeyPackageStore::new(conn.clone()))
-        .psk_store(SqlitePskStore::new(conn))
-        // Leaves advertise support for the policy extension so members can be
-        // added to groups whose context carries it.
-        .extension_type(GROUP_POLICY_EXTENSION_TYPE)
-        .signing_identity(identity.signing_identity, identity.secret, CIPHERSUITE)
-        .build();
-    Engine { client, groups }
+    let client = |rules| {
+        let identity = identity.clone();
+        Client::builder()
+            .identity_provider(BasicIdentityProvider)
+            .crypto_provider(RustCryptoProvider::default())
+            .mls_rules(rules)
+            .group_state_storage(groups.clone())
+            .key_package_repo(SqliteKeyPackageStore::new(conn.clone()))
+            .psk_store(SqlitePskStore::new(conn.clone()))
+            // Leaves advertise support for the policy extension so members
+            // can be added to groups whose context carries it.
+            .extension_type(GROUP_POLICY_EXTENSION_TYPE)
+            .signing_identity(identity.signing_identity, identity.secret, CIPHERSUITE)
+            .build()
+    };
+    Engine {
+        client: client(PolicyRules::new(conn.clone())),
+        before_revocations: client(PolicyRules::before_revocations(conn.clone())),
+        groups: groups.clone(),
+    }
 }
 
 impl<C: MlsConfig> Engine<C> {
@@ -171,7 +180,17 @@ impl<C: MlsConfig> Engine<C> {
     /// version kept with it. Nobody commits them, and MLS lets this device
     /// write nothing while it has any.
     pub fn load_group(&self, group_id: &[u8]) -> Result<Group<C>, MlsError> {
-        let mut group = self.client.load_group(group_id)?;
+        Self::load(&self.client, group_id)
+    }
+
+    /// The same group, which also accepts what a device known to be revoked
+    /// changed. Only for changes that still count.
+    pub fn load_group_before_revocations(&self, group_id: &[u8]) -> Result<Group<C>, MlsError> {
+        Self::load(&self.before_revocations, group_id)
+    }
+
+    fn load(client: &Client<C>, group_id: &[u8]) -> Result<Group<C>, MlsError> {
+        let mut group = client.load_group(group_id)?;
         group.clear_proposal_cache();
         Ok(group)
     }

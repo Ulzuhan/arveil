@@ -9,6 +9,10 @@
 //! There is no election and no relay sequencing: the committer is a
 //! function of state every member already validates.
 //!
+//! A device known to be revoked changes nothing by itself. What it did before
+//! its revocation still counts, and only what others wrote after it can tell
+//! ([`PolicyError::RevokedCommitter`]).
+//!
 //! A commit has only what its committer decided: members to add and to
 //! remove, inside the commit itself. MLS would also let any member send a
 //! proposal for the committer to take up.
@@ -80,6 +84,14 @@ pub enum PolicyError {
         revoked: u32,
         direction: CommitDirection,
     },
+    /// It may be from before the revocation, which this rule cannot know.
+    #[error(
+        "commit from leaf {committer} refused: that leaf is known to be revoked ({direction:?})"
+    )]
+    RevokedCommitter {
+        committer: u32,
+        direction: CommitDirection,
+    },
     #[error("external commits are not accepted in this profile")]
     ExternalCommit,
     #[error(
@@ -116,6 +128,8 @@ impl IntoAnyError for PolicyError {
 pub struct PolicyRules {
     inner: DefaultMlsRules,
     conn: Option<SharedConn>,
+    /// Accept a change by a device known to be revoked.
+    from_revoked: bool,
 }
 
 /// Is this member of the group recorded as revoked? Rules without a store
@@ -175,6 +189,16 @@ impl PolicyRules {
         Self {
             inner: DefaultMlsRules::default(),
             conn: Some(conn),
+            from_revoked: false,
+        }
+    }
+
+    /// The same rules for changes that came before the revocation of the
+    /// device that made them.
+    pub fn before_revocations(conn: SharedConn) -> Self {
+        Self {
+            from_revoked: true,
+            ..Self::new(conn)
         }
     }
 
@@ -205,8 +229,8 @@ impl MlsRules for PolicyRules {
         proposals: ProposalBundle,
     ) -> Result<ProposalBundle, Self::Error> {
         let _policy = Self::policy_of(current_context)?;
-        let committer = match &source {
-            CommitSource::ExistingMember(m) => m.index,
+        let (committer, device) = match &source {
+            CommitSource::ExistingMember(m) => (m.index, device_of(m)),
             CommitSource::NewMember(_) => return Err(PolicyError::ExternalCommit),
         };
         // Before who may commit: a removal that somebody else proposed must not
@@ -238,6 +262,12 @@ impl MlsRules for PolicyRules {
                     direction,
                 });
             }
+        }
+        if !self.from_revoked && revoked(&self.conn, current_context.group_id(), &device)? {
+            return Err(PolicyError::RevokedCommitter {
+                committer,
+                direction,
+            });
         }
         Ok(self
             .inner

@@ -5,7 +5,7 @@
 //! Nothing here opens a connection or knows the relay, so every rule can be
 //! tested without a network.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Bound;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -59,6 +59,10 @@ pub(crate) enum RejectReason {
     /// From before what this device keeps of the conversation.
     #[error("epoch {0} is no longer kept")]
     OldEpoch(u64),
+    /// It is not of the changes that this device followed: the conversation was
+    /// divided, and its author went on elsewhere.
+    #[error("epoch {0} of a conversation that was divided")]
+    Divided(u64),
     /// Too many messages of the same device are missing before this one.
     #[error("too many messages are missing before it")]
     TooFarAhead { epoch: u64 },
@@ -82,8 +86,30 @@ pub(crate) enum WaitReason {
     /// Only the lowest leaf that nobody revoked changes a group.
     #[error("leaf {0}, below the one that changes the group, is not known to be revoked")]
     CommitterBlocked(u32),
+    /// Its change can be from before the revocation, and still count.
+    #[error("leaf {0}, which made that change, is known to be revoked")]
+    CommitterRevoked(u32),
     #[error("the device lists of the conversation could not be checked")]
     ListsUnchecked,
+    /// It stops the page, and is the first to be tried when it goes on.
+    #[error("the device lists of the new devices have not been asked for")]
+    NewDevices,
+}
+
+/// Why a page stopped before its end.
+#[derive(Debug)]
+pub(crate) enum Stop {
+    /// Before a change of a conversation with devices that this one has just
+    /// learned of: the one that made it may be revoked, so the relay has to be
+    /// asked first for the lists of whoever has them.
+    NewDevices,
+    Failed(CliError),
+}
+
+impl From<CliError> for Stop {
+    fn from(error: CliError) -> Self {
+        Self::Failed(error)
+    }
 }
 
 /// Why an envelope was not kept.
@@ -130,6 +156,9 @@ pub(crate) struct MlsContext {
     /// The relay was asked in this sync for the newest device list of
     /// everybody in the conversation.
     pub manifests_fresh: bool,
+    /// If the epoch of a change is gone, whether this device should have
+    /// followed that change.
+    pub divided: bool,
 }
 
 /// The group policy, when it was what refused.
@@ -178,6 +207,9 @@ pub(crate) fn classify_mls(error: MlsError, context: &MlsContext) -> Failure {
             {
                 Failure::Wait(WaitReason::CommitterBlocked(*blocking))
             }
+            PolicyError::RevokedCommitter { committer, .. } => {
+                Failure::Wait(WaitReason::CommitterRevoked(*committer))
+            }
             PolicyError::UnauthorizedCommitter { .. }
             | PolicyError::MissingPolicy
             | PolicyError::UnsupportedVersion(_)
@@ -195,10 +227,18 @@ pub(crate) fn classify_mls(error: MlsError, context: &MlsContext) -> Failure {
         MlsError::ProposalNotFound => Failure::Reject(RejectReason::Policy(error.to_string())),
         MlsError::GroupNotFound => Failure::Wait(WaitReason::UnknownGroup),
         MlsError::InvalidEpoch | MlsError::EpochNotFound => {
-            Failure::Reject(RejectReason::OldEpoch(epoch))
+            Failure::Reject(match context.divided {
+                true => RejectReason::Divided(epoch),
+                false => RejectReason::OldEpoch(epoch),
+            })
         }
         MlsError::InvalidFutureGeneration(_) => {
             Failure::Reject(RejectReason::TooFarAhead { epoch })
+        }
+        // An epoch with the same number and other keys. The first is what a
+        // message gives, and the second is what a change does.
+        MlsError::CryptoProviderError(_) | MlsError::InvalidMembershipTag => {
+            Failure::Reject(RejectReason::Divided(epoch))
         }
         error => Failure::Reject(RejectReason::Mls(name(&error))),
     }
@@ -258,9 +298,10 @@ impl Waiting {
     /// It was opened with the keys of its conversation, and undone.
     fn opened(&self) -> bool {
         match self.reason {
-            WaitReason::FutureEpoch(_) | WaitReason::UnknownGroup => false,
+            WaitReason::FutureEpoch(_) | WaitReason::UnknownGroup | WaitReason::NewDevices => false,
             WaitReason::UnknownIdentity
             | WaitReason::CommitterBlocked(_)
+            | WaitReason::CommitterRevoked(_)
             | WaitReason::ListsUnchecked => true,
         }
     }
@@ -292,6 +333,14 @@ pub(crate) trait Receiver {
         group: Option<&[u8]>,
         reason: &RejectReason,
     ) -> Result<(), CliError>;
+    /// Among what waits for one conversation, find the changes by a revoked
+    /// device that still count, and accept them from then on. Returns the
+    /// delivery ids of those to apply, in order.
+    fn to_follow(
+        &mut self,
+        group: &[u8],
+        waiting: &[&EnvelopeItem],
+    ) -> Result<Vec<Vec<u8>>, CliError>;
 }
 
 /// The position of an envelope in the mailbox, and its delivery id.
@@ -303,6 +352,8 @@ struct Entry {
     tries: u8,
     /// The last move when it was tried.
     seen: usize,
+    /// It was among what [`Receiver::to_follow`] was asked about.
+    asked: bool,
 }
 
 impl Entry {
@@ -343,11 +394,49 @@ impl Held {
         self.entries.keys().any(|(_, id)| id == delivery_id)
     }
 
-    /// The oldest envelope after a place that can be tried again.
-    fn next_free(&self, after: Bound<Place>) -> Option<Place> {
+    fn take(&mut self, delivery_id: &[u8]) -> Option<Entry> {
+        let place = self.entries.keys().find(|(_, id)| id == delivery_id)?;
+        let place = place.clone();
+        self.entries.remove(&place)
+    }
+
+    /// The conversations for which a change by a revoked device waits, and
+    /// something that nobody was asked about.
+    fn to_ask(&self) -> Vec<Vec<u8>> {
+        let mut groups: BTreeMap<&[u8], (bool, bool)> = BTreeMap::new();
+        for entry in self.entries.values() {
+            let (revoked, new) = groups.entry(&entry.waiting.group).or_default();
+            *revoked |= matches!(entry.waiting.reason, WaitReason::CommitterRevoked(_));
+            *new |= !entry.asked;
+        }
+        let groups = groups
+            .into_iter()
+            .filter(|(_, (revoked, new))| *revoked && *new);
+        groups.map(|(group, _)| group.to_vec()).collect()
+    }
+
+    /// The changes that wait for a conversation, and what was written after
+    /// them. What did not help is left out until there is a new change.
+    fn after_changes(&mut self, group: &[u8]) -> Vec<&EnvelopeItem> {
+        let entries = self.entries.values_mut();
+        let mut entries: Vec<_> = entries.filter(|e| e.waiting.group == group).collect();
+        let new = entries.iter().any(|e| e.waiting.change && !e.asked);
+        entries.retain(|entry| new || entry.waiting.change || !entry.asked);
+        let entries = entries.into_iter().map(|entry| {
+            entry.asked = true;
+            &entry.item
+        });
+        entries.collect()
+    }
+
+    /// The oldest envelope after a place that can be tried again, be it a
+    /// change or not.
+    fn next_free(&self, after: Bound<Place>, changes: bool) -> Option<Place> {
         let mut rest = self.entries.range((after, Bound::Unbounded));
-        rest.find(|(_, entry)| entry.tries < MAX_TRIES && self.moves.free(entry))
-            .map(|(place, _)| place.clone())
+        rest.find(|(_, entry)| {
+            (changes || !entry.waiting.change) && entry.tries < MAX_TRIES && self.moves.free(entry)
+        })
+        .map(|(place, _)| place.clone())
     }
 
     /// Take out the envelope to refuse first in what is over its limit.
@@ -463,9 +552,10 @@ impl Moves {
             WaitReason::FutureEpoch(needed) => group.is_some_and(|(epoch, _)| *epoch >= needed),
             WaitReason::UnknownGroup => group.is_some(),
             WaitReason::UnknownIdentity => self.routes > entry.seen,
-            WaitReason::CommitterBlocked(_) | WaitReason::ListsUnchecked => {
-                group.is_some() || self.lists > entry.seen
-            }
+            WaitReason::CommitterBlocked(_)
+            | WaitReason::CommitterRevoked(_)
+            | WaitReason::ListsUnchecked => group.is_some() || self.lists > entry.seen,
+            WaitReason::NewDevices => true,
         }
     }
 }
@@ -483,32 +573,78 @@ pub(crate) struct PageOutcome {
 /// Process one page in the order of the mailbox. A change that explains what
 /// was waiting brings it in at once, before the next envelope and from the
 /// oldest, because the history keeps the order in which this device records it.
+/// Whether a change by a revoked device counts is only asked with the whole page.
 ///
-/// If this device fails, `outcome` still has what was done until then.
+/// If it stops, `page` and `held` have what is left, and `outcome` what was
+/// done until then.
 pub(crate) fn process_page(
-    mut page: Vec<EnvelopeItem>,
+    page: &mut VecDeque<EnvelopeItem>,
     held: &mut Held,
     receiver: &mut dyn Receiver,
     outcome: &mut PageOutcome,
-) -> Result<(), CliError> {
-    page.sort_by_key(|item| item.seq);
-    for item in page {
+) -> Result<(), Stop> {
+    page.make_contiguous().sort_by_key(|item| item.seq);
+    // The change before which it stopped, if it did.
+    release(true, held, receiver, outcome)?;
+    while let Some(item) = page.pop_front() {
         if held.contains(&item.delivery_id) {
             continue;
         }
         settle(item, 1, held, receiver, outcome)?;
-        let mut after = Bound::Unbounded;
-        while let Some(place) = held.next_free(after) {
+        release(true, held, receiver, outcome)?;
+    }
+    follow(held, receiver, outcome)
+}
+
+/// Apply the changes by revoked devices that count.
+fn follow(
+    held: &mut Held,
+    receiver: &mut dyn Receiver,
+    outcome: &mut PageOutcome,
+) -> Result<(), Stop> {
+    for group in held.to_ask() {
+        loop {
             let last = held.moves.last;
-            if let Some(entry) = held.entries.remove(&place) {
-                settle(entry.item, entry.tries + 1, held, receiver, outcome)?;
+            for change in receiver.to_follow(&group, &held.after_changes(&group))? {
+                let Some(entry) = held.take(&change) else {
+                    break;
+                };
+                let before = held.moves.last;
+                settle(entry.item, entry.tries, held, receiver, outcome)?;
+                if held.moves.last == before {
+                    break;
+                }
+                // The next change may take out who wrote after this one.
+                release(false, held, receiver, outcome)?;
             }
-            // What this one explains may be older than itself.
-            after = match held.moves.last > last {
-                true => Bound::Unbounded,
-                false => Bound::Excluded(place),
-            };
+            if held.moves.last == last {
+                break;
+            }
+            release(true, held, receiver, outcome)?;
         }
+    }
+    Ok(())
+}
+
+/// Try again what was waiting for something that has just been applied, with
+/// or without the changes.
+fn release(
+    changes: bool,
+    held: &mut Held,
+    receiver: &mut dyn Receiver,
+    outcome: &mut PageOutcome,
+) -> Result<(), Stop> {
+    let mut after = Bound::Unbounded;
+    while let Some(place) = held.next_free(after, changes) {
+        let last = held.moves.last;
+        if let Some(entry) = held.entries.remove(&place) {
+            settle(entry.item, entry.tries + 1, held, receiver, outcome)?;
+        }
+        // What this one explains may be older than itself.
+        after = match held.moves.last > last {
+            true => Bound::Unbounded,
+            false => Bound::Excluded(place),
+        };
     }
     Ok(())
 }
@@ -520,7 +656,7 @@ fn settle(
     held: &mut Held,
     receiver: &mut dyn Receiver,
     outcome: &mut PageOutcome,
-) -> Result<(), CliError> {
+) -> Result<(), Stop> {
     match receiver.receive(&item)? {
         Verdict::Applied(change) => {
             held.moves.add(&change);
@@ -540,13 +676,19 @@ fn settle(
         Verdict::Waiting(waiting) => {
             let place = (item.seq, item.delivery_id.clone());
             let seen = held.moves.last;
+            let stops = waiting.reason == WaitReason::NewDevices;
             let entry = Entry {
                 item,
                 waiting,
-                tries,
+                // Stopping before it is not one.
+                tries: tries - u8::from(stops),
                 seen,
+                asked: false,
             };
             held.entries.insert(place, entry);
+            if stops {
+                return Err(Stop::NewDevices);
+            }
             while let Some(entry) = held.take_excess() {
                 let group = Some(entry.waiting.group.as_slice());
                 let reason = RejectReason::OverLimit;
