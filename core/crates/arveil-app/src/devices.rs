@@ -169,7 +169,7 @@ fn settle_in<C: MlsConfig>(
         });
         return Ok(());
     }
-    let sure = &receiver.checked;
+    let sure = &receiver.sure;
     take_out_revoked(s, &mut group, conversation, sure, !routes_sent)
 }
 

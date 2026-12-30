@@ -272,6 +272,44 @@ class Rig:
             raise RuntimeError(f"{profile.name}: '{words_shown(words)}' {what}:\n{output.shown}")
         return output
 
+    def meanwhile(self, reached, act, profile, *words):
+        """Run a command message by message, and do something else the first
+        time `reached(message)` is true, before delivering that message. The
+        rest of the command goes on by itself."""
+        self.network.hold()
+        done, failed = [], []
+
+        def follow():
+            try:
+                done.append(profile.run(*words, ok=None))
+            except Exception as error:
+                failed.append(error)
+            finally:
+                self.network.finish()
+
+        follower = threading.Thread(target=follow, daemon=True)
+        follower.start()
+        acted = False
+        try:
+            while not acted and (message := self.network.next()):
+                try:
+                    acted = reached(message)
+                    if acted:
+                        self.network.release()
+                        act()
+                finally:  # or the command would wait for it
+                    message.forward()
+        finally:
+            if not acted:
+                self.network.release()
+            follower.join(COMMAND_TIMEOUT)
+        if failed:
+            raise failed[0]
+        if not acted or not done:
+            what = "did not end" if acted else "ended before its time"
+            raise RuntimeError(f"{profile.name}: '{words_shown(words)}' {what}")
+        return done[0]
+
     def cut_after_accept(self, recipients, count, profile, *words, kill=False):
         """Run a command and break the network when the relay has stored
         `count` more envelopes for one of the recipients, before the sender

@@ -263,6 +263,21 @@ class RigTest(RigScenario):
         self.assertNotIn("arveil-", str(late.exception))
         self.assertTrue(late.exception.__suppress_context__)
 
+    def test_what_goes_wrong_meanwhile_says_what_it_was(self):
+        alice, bob = self.pair()
+        sync = (bob, "chat", "sync", RELAY)
+        with self.assertRaisesRegex(RuntimeError, "^bob: 'chat sync' ended before its time$"):
+            self.rig.meanwhile(lambda _: False, self.fail, *sync)
+        start = time.monotonic()
+        with self.assertRaisesRegex(AssertionError, "this one"):
+            self.rig.meanwhile(lambda _: True, lambda: self.fail("this one"), *sync)
+        self.assertLess(time.monotonic() - start, 5)  # nobody waits for a message
+        bob.cli = self.other_cli("exit 101")
+        with self.assertRaisesRegex(RuntimeError, "^bob: 'chat sync' crashed"):
+            self.rig.meanwhile(lambda _: True, lambda: None, *sync)
+        # And the network works again.
+        self.assertIn("published: 1 ", alice.send("hello").text)
+
     def test_a_client_that_crashes_is_an_error_where_a_refusal_is_not(self):
         alice, bob = self.pair()
         self.assertFalse(alice.run("chat", "start", RELAY, "not a route", ok=None).ok)

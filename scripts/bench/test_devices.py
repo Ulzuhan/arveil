@@ -313,6 +313,69 @@ class DevicesTest(RigScenario):
     def test_whoever_is_next_and_never_heard_who_the_others_are_takes_out_the_retired_one(self):
         self.lose_before_the_routes("bob")
 
+    def test_one_sync_says_that_whoever_started_a_conversation_was_retired(self):
+        phone, bob = self.rig.enroll("phone", "bob")
+        laptop = self.rig.link(phone, "laptop")
+        laptop.start(bob)
+        phone.revoke(laptop)
+        bob.sync()
+        output = bob.send("anybody there?", ok=None)
+        self.expect("paused: " in output.text, output.shown)
+
+    def test_who_is_retired_during_a_sync_does_not_split_the_group(self):
+        phone, alice, carol, dave = self.rig.enroll("phone", "alice", "carol", "dave")
+        laptop, tablet = (self.rig.link(phone, name) for name in ("laptop", "tablet"))
+        old = self.rig.link(alice, "old")
+        group = old.start(laptop, alice, carol)
+        for person in (alice, carol):
+            person.sync()
+        # Carol goes on after the last change of the old device. The laptop,
+        # which would be next to change the conversation, is off.
+        old.add(dave)
+        carol.sync()
+        carol.send("welcome")
+        alice.revoke(old)
+        # While Alice reads, the phone retires the laptop. She hears of it
+        # because the tablet has written to her.
+        tablet.start(alice)
+        waiting = alice.waiting
+        self.rig.meanwhile(lambda _: alice.waiting < waiting, lambda: phone.revoke(laptop),
+                           alice, "chat", "sync", RELAY)
+        self.expect(alice.history == ["welcome"], "alice did not follow the change")
+        paused = self.paused(alice, carol, dave, group=group)
+        self.expect(not paused, paused)
+
+    def test_who_is_retired_during_a_removal_by_hand_does_not_split_the_group(self):
+        phone, bob, carol = self.rig.enroll("phone", "bob", "carol")
+        laptop, tablet, desktop = (self.rig.link(phone, name) for name in ("laptop", "tablet", "desktop"))
+        laptop.start(tablet, desktop, bob, carol)
+        for person in (tablet, desktop, bob, carol):
+            person.sync()
+        for lost in (laptop, tablet):
+            phone.revoke(lost)
+        bob.sync()
+
+        def the_desktop_goes_first():
+            desktop.sync(), carol.sync()
+            carol.send("welcome")
+            phone.revoke(desktop)
+
+        # Bob has read everything, and calls the relay again to send his change.
+        links = set()
+
+        def calls_again(message):
+            links.add(message.link)
+            return len(links) == 2
+
+        refused = self.rig.meanwhile(calls_again, the_desktop_goes_first, bob, "chat", "remove", RELAY, laptop.device)
+        # A connection that was given up meanwhile would say nothing.
+        self.assertIn("not known to be revoked", refused.shown)
+        bob.sync()
+        self.expect(bob.history == ["welcome"], "bob did not follow the change")
+        bob.remove(desktop)
+        paused = self.paused(bob, carol)
+        self.expect(not paused, paused)
+
     def test_a_wrong_mark_goes_away_with_the_next_sync(self):
         alice, phone = self.rig.enroll("alice", "phone")
         laptop = self.rig.link(phone, "laptop")

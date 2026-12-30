@@ -5457,19 +5457,23 @@ async fn remove(
                 .into(),
         ));
     };
-    // The others go with it only if their lists still say so.
-    let mut others = conv.clone();
-    others.peers.retain(|peer| {
-        peer.revoked && peer.device_id != device_id && members.contains(&peer.device_id)
-    });
-    let mut others: Vec<_> = devices_of([others]).collect();
-    others.push((s.identity_id.clone(), s.device.credential_hash.clone()));
+    // The others go with it only if the sync checked their lists. Newer ones
+    // could revoke somebody whose last changes it did not read.
+    let mut sure = left.sure;
     let mut conn = connect(config, &s, &b).await?;
-    let mut sure = HashSet::new();
-    match refresh_manifests(&s, &mut conn, &others, &mut sure).await {
-        Err(error) if !sync_goes_on(&error) => return Err(error),
-        _ => sure.insert(target.identity.clone()),
-    };
+    if requests::declined(&s, &group_id)? {
+        // It asks for none about this one, and drops what arrives for it.
+        let mut others = conv.clone();
+        others
+            .peers
+            .retain(|peer| peer.revoked && members.contains(&peer.device_id));
+        let others: Vec<_> = devices_of([others]).collect();
+        match refresh_manifests(&s, &mut conn, &others, &mut sure).await {
+            Err(error) if !sync_goes_on(&error) => return Err(error),
+            _ => (),
+        }
+    }
+    sure.insert(target.identity.clone());
     devices::take_out_revoked(&s, &mut group, &conv, &sure, true)?;
     publish_pending(config, &s, &mut conn).await?;
     conn.close().await;
@@ -5982,6 +5986,9 @@ const MAX_ACK: usize = 100;
 /// waits for it, such as revoking a device or closing the profile, does not
 /// wait for a mailbox of thousands.
 const MAX_SYNC_ENVELOPES: usize = 500;
+/// And when it has read the mailbox again this many times because of what it
+/// learned at its end.
+const MAX_AGAIN: usize = 16;
 
 /// What a sync read from the mailbox.
 #[derive(Default)]
@@ -5997,6 +6004,11 @@ struct Mail {
 /// end, since the relay also limits them by size. Each page is acknowledged
 /// before the next is asked for, so the last read finds whatever arrived
 /// meanwhile, and what was read stays read if the connection is lost.
+///
+/// Then it asks for the lists of whoever has the devices that it met. If it did,
+/// then or before, it tries again what waits and reads until another page comes
+/// empty: whoever those lists revoke may have written until the relay had them,
+/// and nobody goes out of a conversation before all of it is read and judged.
 ///
 /// It always starts at the beginning: what is there is what this device did
 /// not acknowledge, because it still waits for something or because the relay
@@ -6021,10 +6033,12 @@ async fn read_mailbox<C: MlsConfig>(
         ..Mail::default()
     };
     let mut held = Held::default();
+    let mut asked = receiver.asked.len();
+    let mut again = 0;
     let mut cursor = 0;
     let mut small_until = 0;
     // What waits does not count: it is read again in every sync.
-    while mail.fetched < held.len() + MAX_SYNC_ENVELOPES {
+    while mail.fetched < held.len() + MAX_SYNC_ENVELOPES && again <= MAX_AGAIN {
         let page = if mail.fetched < small_until {
             SMALL_PAGE
         } else {
@@ -6061,8 +6075,16 @@ async fn read_mailbox<C: MlsConfig>(
         processed?;
         acknowledge(s, conn, m, &outcome.ack).await?;
         mail.acked += outcome.ack.len();
-        // Only a page that goes further can lead to another one.
+        // Only a page that goes further can lead to another one, or something
+        // that what waits was not tried with.
         if last <= cursor {
+            receiver.ask_about_the_rest(conn).await?;
+            let new_lists = receiver.asked.len() > asked;
+            if held.try_again(new_lists) || new_lists {
+                asked = receiver.asked.len();
+                again += 1;
+                continue;
+            }
             for (delivery_id, waiting) in held.waiting() {
                 record_change(StateChange::DeliveryDeferred {
                     delivery_id: delivery_id.to_vec(),
@@ -6101,13 +6123,7 @@ async fn read_page<C: MlsConfig>(
         }
         outcome.changes.drain(..).for_each(record_change);
         let devices = receiver.new_devices(held)?;
-        // An earlier answer said nothing of these devices.
-        for (identity, _) in &devices {
-            receiver.checked.remove(identity);
-        }
-        let lists = refresh_manifests(receiver.s, conn, &devices, &mut receiver.checked).await;
-        step(SyncStep::DeviceLists, lists)?;
-        receiver.asked.extend(devices);
+        receiver.ask_about(conn, devices).await?;
     }
 }
 
@@ -6119,10 +6135,15 @@ struct MailReceiver<'a, C: MlsConfig> {
     /// Whose newest device lists this device has, as far as the relay said in
     /// this sync.
     checked: HashSet<Vec<u8>>,
+    /// Those, and the ones whose newest list it had before it asked again without
+    /// an answer: whoever that list revoked still is.
+    sure: HashSet<Vec<u8>>,
     /// The devices that this one knew of when it asked for the lists of whoever
     /// has them, with or without an answer. A list says nothing of a device
     /// that is learned of later.
     asked: HashSet<Device>,
+    /// The conversations of which something was applied.
+    read: HashSet<Vec<u8>>,
     /// The changes by revoked devices that count, and those that come between
     /// them, by delivery id.
     followed: HashSet<Vec<u8>>,
@@ -6156,6 +6177,8 @@ struct Left {
     /// The conversations where a change by a revoked device waits, and the
     /// lists that say if it counts could not be checked.
     unjudged: HashSet<Vec<u8>>,
+    /// Whose device lists it checked.
+    sure: HashSet<Vec<u8>>,
 }
 
 impl<C: MlsConfig> MailReceiver<'_, C> {
@@ -6212,6 +6235,32 @@ impl<C: MlsConfig> MailReceiver<'_, C> {
         let members = members.map_or_else(Vec::new, |group| roster_device_ids(&group));
         conversation.peers = members_of(&conversation, &members);
         Ok(devices_of([conversation]).collect())
+    }
+
+    /// Ask for the lists of whoever has these devices. An earlier answer said
+    /// nothing of them.
+    async fn ask_about(
+        &mut self,
+        conn: &mut Connection,
+        devices: Vec<Device>,
+    ) -> Result<(), CliError> {
+        for (identity, _) in &devices {
+            self.checked.remove(identity);
+        }
+        let lists = refresh_manifests(self.s, conn, &devices, &mut self.checked).await;
+        self.sure.extend(self.checked.iter().cloned());
+        self.asked.extend(devices);
+        step(SyncStep::DeviceLists, lists)
+    }
+
+    /// Ask about the devices that this sync met and that no change made it ask
+    /// about: whoever was revoked does not write, nor is written to.
+    async fn ask_about_the_rest(&mut self, conn: &mut Connection) -> Result<(), CliError> {
+        let mut devices = Vec::new();
+        for group in &self.read {
+            devices.extend(self.not_asked(group)?);
+        }
+        self.ask_about(conn, devices).await
     }
 
     /// Whether this device has the newest lists of everybody in a conversation:
@@ -6355,6 +6404,7 @@ impl<C: MlsConfig> Receiver for MailReceiver<'_, C> {
         });
         Ok(match kept {
             Ok(Some(change)) => {
+                self.read.extend(group);
                 if let StateChange::CommitApplied {
                     group_id, epoch, ..
                 } = &change
@@ -6550,8 +6600,10 @@ async fn exchange<C: MlsConfig>(
         s,
         engine,
         mailbox: &m,
+        sure: checked.clone(),
         checked,
         asked: known.into_iter().collect(),
+        read: HashSet::new(),
         followed: HashSet::new(),
         undecided: HashMap::new(),
         epochs: HashMap::new(),
@@ -6567,6 +6619,7 @@ async fn exchange<C: MlsConfig>(
     let left = Left {
         more: mail.more,
         unjudged: unjudged.map(|(group, _)| group).collect(),
+        sure: receiver.sure,
     };
     // Nobody writes in a conversation until that change arrives. What follows
     // may take long, and the end of the sync says what is refused.
