@@ -2,6 +2,7 @@
 //! history, and what stays waiting.
 use super::*;
 use crate::receive::tests::GIVES_UP;
+use arveil_core::client::{CardUse, InvitationHello, InvitationOperation, RequestStatus};
 use arveil_core::delivery::{OUT_OF_SYNC, received_event_id};
 
 #[path = "removal_tests.rs"]
@@ -727,6 +728,228 @@ fn a_list_that_the_relay_gives_says_whether_one_is_missing() {
         let expected = (refused, usize::from(!refused));
         assert_eq!(found, expected, "{case}: {:?}", result.changes);
     }
+}
+
+/// Whose device lists a sync asks the relay for, in order.
+fn asks(f: &Fixture, relay: &Relay) -> Vec<Vec<u8>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let all = asked.clone();
+    relay.refuses(move |request| {
+        if let Payload::ManifestGet { identity_id } = request {
+            all.lock().unwrap().push(identity_id.clone());
+        }
+        None
+    });
+    f.sync(relay);
+    relay.refuses_nothing();
+    let asked = asked.lock().unwrap();
+    asked.clone()
+}
+
+/// The identities of this profile and of others, in order.
+fn owners(f: &Fixture, others: &[&Client]) -> Vec<Vec<u8>> {
+    let me = open_client(&f.config).unwrap();
+    let everybody = [&[&me], others].concat();
+    let everybody = everybody.into_iter();
+    everybody
+        .map(|who| who.identity_id().unwrap().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_sync_asks_only_for_the_lists_of_who_is_in_a_conversation() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let group = starts(&f, &relay, &f.contact, &[&me]);
+    // The profile also has routes of devices that are in none.
+    let named: Vec<_> = (0..20).map(|_| somebody()).collect();
+    let everybody: Vec<_> = named.iter().collect();
+    knows(&f, &group, &everybody);
+    knows(&f, &f.group, &everybody);
+    assert_eq!(asks(&f, &relay), owners(&f, &[&f.contact]));
+
+    // One of them joins: the change after that needs that list, and no other.
+    for newcomer in [&named[7], &somebody()] {
+        let (_, change, _) = adds(&f.contact, Some(&group), package(newcomer));
+        f.deliver(&relay, &change);
+    }
+    let expected = owners(&f, &[&f.contact, &named[7]]);
+    assert_eq!(asks(&f, &relay), expected);
+    assert_eq!((epoch_of(&me, &group), waiting(&relay)), (3, 0));
+    let mut now = asks(&f, &relay);
+    now.sort();
+    let mut expected = expected;
+    expected.sort();
+    assert_eq!(now, expected);
+}
+
+#[test]
+fn a_declined_conversation_asks_for_nothing() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let [stranger, other] = [(); 2].map(|()| somebody());
+    let group = starts(&f, &relay, &stranger, &[&me, &other]);
+    assert_eq!(asks(&f, &relay).len(), 4);
+    f.app.answer_request(&group, false).unwrap();
+    let (_, change, _) = adds(&stranger, Some(&group), package(&somebody()));
+    f.deliver(&relay, &change);
+    assert_eq!(asks(&f, &relay), owners(&f, &[&f.contact]));
+    assert_eq!((epoch_of(&me, &group), waiting(&relay)), (1, 0));
+}
+
+#[test]
+fn a_declined_conversation_asks_nothing_about_an_invitation() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let stranger = somebody();
+    let group = starts(&f, &relay, &stranger, &[&me]);
+    // It gave an invitation of this person, which the relay says nothing of.
+    let now = onboarding::now() as i64;
+    me.invitation_operation_save(&InvitationOperation {
+        id: vec![1; 32],
+        direction: "outgoing".into(),
+        link: "link".into(),
+        request_key: vec![],
+        claim_key: vec![],
+        secret: vec![2; 16],
+        state: "pending".into(),
+        created_at: now,
+        expires_at: now + 1000,
+        claimant: vec![],
+        group_id: vec![],
+        key_package: vec![],
+        checked_at: 0,
+    })
+    .unwrap();
+    me.invitation_hello_save(&InvitationHello {
+        group_id: group.clone(),
+        invitation_id: vec![1; 32],
+        sender: stranger.identity_id().unwrap().unwrap(),
+        name: None,
+    })
+    .unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    relay.refuses(move |request| {
+        let asks = matches!(request, Payload::InviteGet { .. });
+        count.fetch_add(asks.into(), Ordering::SeqCst);
+        asks.then_some(503)
+    });
+    f.sync(&relay);
+    assert_eq!(asked.swap(0, Ordering::SeqCst), 1);
+    f.app.answer_request(&group, false).unwrap();
+    f.sync(&relay);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(me.invitation_hellos().unwrap().is_empty());
+}
+
+#[test]
+fn a_code_verifies_nobody_who_was_declined() {
+    for declined in ["never", "before", "meanwhile"] {
+        let relay = Relay::new();
+        let f = Fixture::new(&relay);
+        let me = open_client(&f.config).unwrap();
+        let stranger = somebody();
+        let group = starts(&f, &relay, &stranger, &[&me]);
+        // It used the code that this person showed, and the relay has not said
+        // yet whose it is.
+        let who = stranger.identity_id().unwrap().unwrap();
+        me.request_set_from(&group, &who).unwrap();
+        me.request_set_card(&group, &CardUse::InPersonPending, None)
+            .unwrap();
+        let list = stranger.latest_manifest().unwrap().unwrap();
+        relay.probe.manifests.lock().unwrap().push(list);
+        let credential = stranger.device().unwrap().unwrap().credential;
+        *relay.probe.credential.lock().unwrap() = credential;
+        if declined == "before" {
+            f.app.answer_request(&group, false).unwrap();
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let (store, there) = (f.store(), group.clone());
+        relay.refuses(move |request| {
+            if matches!(request, Payload::CredentialGet { .. }) {
+                count.fetch_add(1, Ordering::SeqCst);
+                if declined == "meanwhile" {
+                    let declines = "UPDATE conversations SET request = 2 WHERE group_id = ?1";
+                    store.lock().execute(declines, [&there]).unwrap();
+                }
+            }
+            None
+        });
+        f.sync(&relay);
+        f.sync(&relay);
+        let asks = usize::from(declined != "before");
+        assert_eq!(asked.load(Ordering::SeqCst), asks, "{declined}");
+        let accepted = me.contact_is_accepted(&who).unwrap();
+        assert_eq!(accepted, declined == "never", "{declined}");
+        let request = me.request(&group).unwrap().map(|request| request.status);
+        let expected = (declined != "never").then_some(RequestStatus::Declined);
+        assert_eq!(request, expected, "{declined}");
+    }
+}
+
+#[test]
+fn a_conversation_that_waits_for_an_answer_goes_after_the_others() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let [stranger, other] = [(); 2].map(|()| somebody());
+    let group = starts(&f, &relay, &stranger, &[&me, &other]);
+    // It is the oldest, and gives the mailbox of the contact as that of
+    // somebody else, with another capability.
+    let contact = vec![11; 16];
+    let id = id_of(&stranger);
+    {
+        let store = f.store();
+        let store = store.lock();
+        let oldest = "UPDATE conversations SET created_at = 0 WHERE group_id = ?1";
+        assert_eq!(store.execute(oldest, [&group]).unwrap(), 1);
+        let route = "UPDATE peers SET mailbox = ?1 WHERE device_id = ?2";
+        assert_eq!(store.execute(route, [&contact, &id]).unwrap(), 1);
+    }
+    let tried = Arc::new(Mutex::new(Vec::new()));
+    let full = Arc::new(AtomicBool::new(false));
+    let (all, now) = (tried.clone(), full.clone());
+    relay.refuses(move |request| match request {
+        Payload::EnvelopePut {
+            write_capability, ..
+        } => {
+            all.lock().unwrap().push(write_capability[0]);
+            let wrong = (write_capability[0] == 6).then_some(403);
+            now.load(Ordering::SeqCst).then_some(429).or(wrong)
+        }
+        _ => None,
+    });
+    let queues = |mailbox: &[u8], id: u8| {
+        let (s, _) = session(&f.config).unwrap();
+        let bytes = [id; 16];
+        s.delivery
+            .enqueue(mailbox, &bytes, None, &bytes, &bytes)
+            .unwrap();
+    };
+    queues(&contact, 1);
+    f.sync(&relay);
+    assert_eq!(*tried.lock().unwrap(), [12]);
+
+    // It says whose a full mailbox is only if no other conversation does.
+    full.store(true, Ordering::SeqCst);
+    queues(&contact, 2);
+    queues(&id_of(&other), 3);
+    let result = f.sync(&relay);
+    let mut named = Vec::new();
+    for change in &result.changes {
+        if let StateChange::MailboxBlocked { devices, .. } = change {
+            named.extend(devices.iter().map(|device| device.device_id.clone()));
+        }
+    }
+    named.sort();
+    let mut expected = vec![id_of(&f.contact), id_of(&other)];
+    expected.sort();
+    assert_eq!(named, expected);
 }
 
 /// Another device of the contact, which this profile knows of.
@@ -1578,4 +1801,88 @@ fn a_relay_that_starts_again_from_a_copy_is_read_whole() {
     assert_eq!(totals(result), (3, 1, 3, false));
     assert_eq!(f.texts(), ["one", "two", "three", "four"]);
     assert_eq!(waiting(&relay), 0);
+}
+
+/// Damage one page of the file: one with nothing but the state of a
+/// conversation.
+fn damages(f: &Fixture, group: &[u8]) {
+    use std::io::{Seek, SeekFrom, Write};
+    let page: u32 = {
+        let conn = f.store();
+        let conn = conn.lock();
+        // Long enough to have pages that nothing else is in.
+        let long = "UPDATE mls_group_state SET data = zeroblob(30000) WHERE group_id = ?1";
+        assert_eq!(conn.execute(long, [group]).unwrap(), 1);
+        let page =
+            "SELECT pageno FROM dbstat WHERE name = 'mls_group_state' AND path LIKE '%+000005'";
+        let page = conn.query_row(page, [], |row| row.get(0)).unwrap();
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        page
+    };
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(f.config.dir.join("client.db"));
+    let mut file = file.unwrap();
+    file.seek(SeekFrom::Start(u64::from(page - 1) * 4096 + 100))
+        .unwrap();
+    file.write_all(&[0xff; 16]).unwrap();
+    let state = "SELECT data FROM mls_group_state WHERE group_id = ?1";
+    let read = f
+        .store()
+        .lock()
+        .query_row(state, [group], |row| row.get::<_, Vec<u8>>(0));
+    let code = read.unwrap_err().sqlite_error_code();
+    assert_eq!(code, Some(rusqlite::ErrorCode::DatabaseCorrupt));
+}
+
+#[test]
+fn a_damaged_conversation_does_not_stop_the_others() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let group = f.contact_starts(&relay);
+    f.sync(&relay);
+    knows(&f, &group, &[&f.contact]);
+    damages(&f, &f.group);
+    let sends = |text| {
+        let group = hex::encode(&group);
+        let sent = f.app.send_message(&relay.bootstrap(), text, Some(&group));
+        sent.map_err(|error| format!("{error:?}"))
+    };
+    let mailbox = id_of(&f.contact)[..16].to_vec();
+    let arrived = || {
+        let queues = relay.probe.queues.lock().unwrap();
+        queues.get(&mailbox).map_or(0, Vec::len)
+    };
+    sends("to the other one").unwrap();
+    assert_eq!(arrived(), 1);
+    f.deliver(
+        &relay,
+        &writes(&f.contact, &group, "text", b"in the other one"),
+    );
+    f.sync(&relay);
+    assert_eq!(
+        (f.texts(), waiting(&relay)),
+        (vec!["in the other one".into()], 0)
+    );
+
+    // The same with two ways to write in a mailbox, and with a full one.
+    let me = open_client(&f.config).unwrap();
+    let mut damaged = me.conversation(&f.group).unwrap().unwrap();
+    damaged.peers[0].mailbox = Some(mailbox.clone());
+    me.conversation_save(&damaged).unwrap();
+    sends("again").unwrap();
+    assert_eq!(arrived(), 2);
+    let full = mailbox.clone();
+    relay.refuses(move |request| match request {
+        Payload::EnvelopePut { mailbox_id, .. } => (*mailbox_id == full).then_some(429),
+        _ => None,
+    });
+    let result = sends("to a full one").unwrap();
+    let mut changes = result.changes.iter();
+    let named = changes.find_map(|change| match change {
+        StateChange::MailboxBlocked { devices, .. } => Some(devices.len()),
+        _ => None,
+    });
+    assert_eq!(named, Some(1));
 }

@@ -80,6 +80,91 @@ class DeliveryTest(RigScenario):
         messages = bob.sync().messages
         self.expect(messages == ["one", "two", "three"], f"bob got {messages}")
 
+    def requests(self, profile):
+        """How many times a sync with nothing to read asks the relay."""
+        profile.sync()
+        self.rig.network.reset()
+        profile.sync()
+        return self.rig.network.traffic.frames
+
+    def test_the_routes_of_nobody_make_no_work(self):
+        alice, bob, carol = self.rig.enroll("alice", "bob", "carol")
+        alice.start(bob)
+        usual = self.requests(alice)
+        # The profile also has routes of devices that are not in the conversation.
+        for _ in range(30):
+            alice.change("INSERT INTO peers SELECT group_id, randomblob(16), randomblob(32), randomblob(32), "
+                         "root_public, randomblob(16), write_cap, hpke, 0 FROM peers WHERE mailbox = ?", bob.mailbox)
+        now = self.requests(alice)
+        self.expect(now == usual, f"a sync asks {now} times, and {usual} without them")
+
+        file = self.rig.directory / "file.txt"
+        file.write_text("a file")
+        alice.send("one")
+        alice.add(carol)
+        alice.run("chat", "send-file", RELAY, file)
+        [(others,)] = alice.query("SELECT COUNT(*) FROM outbox WHERE mailbox_id NOT IN (?, ?)", bob.mailbox, carol.mailbox)
+        self.expect(others == 0, f"{others} envelopes for nobody")
+        self.assertEqual(bob.sync().messages, ["one"])
+        carol.sync(), bob.sync()
+        paused = self.paused(alice, bob, carol)
+        self.assertFalse(paused, paused)
+
+    def test_nobody_is_added_if_a_member_cannot_be_told(self):
+        alice, bob, carol, dave = self.rig.enroll("alice", "bob", "carol", "dave")
+        alice.start(bob, carol)
+        # Alice's route to Carol has a key of no use.
+        key = "UPDATE peers SET hpke = ? WHERE device_id = ?"
+        [(right,)] = alice.query("SELECT hpke FROM peers WHERE mailbox = ?", carol.mailbox)
+        alice.change(key, bytes(32), bytes.fromhex(carol.device))
+        output = alice.add(dave, ok=None)
+        self.expect(not output.ok and carol.device[:8] in output.text, output.shown)
+        alice.change(key, right, bytes.fromhex(carol.device))
+        alice.send("to both")
+        self.expect(carol.sync().messages == ["to both"], "carol was left behind")
+
+        alice.add(dave)
+        alice.send("to the three")
+        for person in (bob, carol, dave):
+            person.sync()
+        histories = [person.history[-1:] for person in (bob, carol, dave)]
+        self.assertEqual(histories, [["to the three"]] * 3)
+
+    def test_nobody_is_added_without_the_route_of_a_member(self):
+        alice, bob, carol, dave = self.rig.enroll("alice", "bob", "carol", "dave")
+        alice.start(bob, carol)
+        alice.change("DELETE FROM peers WHERE device_id = ?", bytes.fromhex(carol.device))
+        output = alice.add(dave, ok=None)
+        self.expect(not output.ok and carol.device[:8] in output.text, output.shown)
+        alice.send("to bob")
+        self.expect(bob.sync().messages == ["to bob"], "the conversation did not go on")
+
+    def test_a_revoked_device_without_a_route_goes_out_before_anybody_comes_in(self):
+        alice, bob, carol, dave = self.rig.enroll("alice", "bob", "carol", "dave")
+        alice.start(bob, carol)
+        # Whoever comes in has to know whose every device is.
+        device = bytes.fromhex(carol.device)
+        alice.change("UPDATE peers SET hpke = ? WHERE device_id = ?", bytes(32), device)
+        self.rig.recover(carol, "carol again")
+        alice.sync()
+        output = alice.add(dave, ok=None)
+        self.expect(not output.ok and carol.device[:8] in output.text, output.shown)
+        alice.remove(carol)
+        alice.add(dave)
+        alice.send("to both")
+        for person in (bob, dave):
+            person.sync()
+        self.assertEqual([person.history[-1:] for person in (bob, dave)], [["to both"]] * 2)
+
+    def test_a_declined_conversation_makes_no_work(self):
+        alice, bob, carol = self.rig.enroll("alice", "bob", "carol")
+        usual = self.requests(alice)
+        group = bob.start(alice, carol)
+        self.assertGreater(self.requests(alice), usual)
+        alice.run("chat", "decline", group)
+        now = self.requests(alice)
+        self.expect(now == usual, f"a sync asks {now} times, and {usual} without it")
+
     def test_a_relay_that_cannot_store_still_gives_what_it_has(self):
         alice, bob = self.rig.enroll("alice", "bob")
         alice.start(bob)

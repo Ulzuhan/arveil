@@ -61,7 +61,7 @@ pub use onboarding::{
 };
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -4197,7 +4197,8 @@ pub struct Route {
     pub hpke_public: Vec<u8>,
 }
 
-/// Every field has one length, and the identity derives from the root key.
+/// Every field has one length, the identity derives from the root key, and an
+/// envelope can be sealed for the HPKE key.
 pub fn parse_route(value: &str) -> Result<Route, CliError> {
     let parts: Vec<&str> = value.split(':').collect();
     if parts.len() != 9 || parts[0] != "arveil-route" || parts[1] != "v1" {
@@ -4224,6 +4225,9 @@ pub fn parse_route(value: &str) -> Result<Route, CliError> {
         return Err(CliError::Domain(
             "route: identity id does not derive from its root key".into(),
         ));
+    }
+    if !envelope::can_seal_for(&route.hpke_public) {
+        return Err(CliError::Domain("route: hpke key of no use".into()));
     }
     Ok(route)
 }
@@ -4387,7 +4391,9 @@ fn route_of_peer(p: &Peer) -> Option<String> {
 }
 
 /// Seal `mls_bytes` for one peer and enqueue it. Inside the unit of work.
-/// A peer without a route is skipped here and visible in `history`.
+/// A peer without a route is skipped here and visible in `history`. One whose
+/// stored route has a key of no use is skipped too, and the message reaches the
+/// others: only the result of the operation counts it.
 fn enqueue_for(
     s: &Session,
     peer: &Peer,
@@ -4405,10 +4411,14 @@ fn enqueue_for(
     #[cfg(feature = "tamper")]
     let mls_bytes = unreadable.as_deref().unwrap_or(mls_bytes);
     let ctx = EnvelopeContext::new(&s.realm.realm_id, mailbox, &delivery_id);
-    let sealed = envelope::seal(hpke, &ctx, KIND_MLS, mls_bytes).map_err(|error| match error {
-        EnvelopeError::TooLarge(_) => CliError::Domain(error.to_string()),
-        _ => CliError::Protocol(error.to_string()),
-    })?;
+    let sealed = match envelope::seal(hpke, &ctx, KIND_MLS, mls_bytes) {
+        Ok(sealed) => sealed,
+        Err(EnvelopeError::Hpke(_)) if !envelope::can_seal_for(hpke) => return Ok(None),
+        Err(error @ EnvelopeError::TooLarge(_)) => {
+            return Err(CliError::Domain(error.to_string()));
+        }
+        Err(error) => return Err(CliError::Protocol(error.to_string())),
+    };
     s.delivery.enqueue(
         mailbox,
         &delivery_id,
@@ -4534,7 +4544,7 @@ impl Outgoing {
         if pending.is_empty() {
             return Ok(());
         }
-        let capabilities = write_capabilities(s)?;
+        let capabilities = write_capabilities(config, s)?;
         for (id, mailbox) in pending {
             if self.blocked.contains_key(&mailbox) {
                 continue;
@@ -4629,15 +4639,20 @@ impl Outgoing {
     }
 
     /// Say which mailboxes took nothing, and whose they are.
-    fn report(&self, s: &Session) -> Result<(), CliError> {
+    fn report(&self, config: &ProfileConfig, s: &Session) -> Result<(), CliError> {
         if self.blocked.is_empty() {
             return Ok(());
         }
-        let conversations = s.client.conversations();
-        let conversations = conversations.map_err(storage_error("conversations"))?;
+        let conversations = conversations_now(config, s)?;
+        let pending = requests::pending(s)?;
         for (mailbox, why) in &self.blocked {
             let mut devices = Vec::new();
             for conversation in &conversations {
+                // One that waits for an answer says whose it is only if no
+                // other does.
+                if !devices.is_empty() && pending.contains(&conversation.group_id) {
+                    break;
+                }
                 for peer in &conversation.peers {
                     let own = peer.identity == s.identity_id;
                     if peer.mailbox.as_ref() == Some(mailbox)
@@ -4665,20 +4680,36 @@ impl Outgoing {
 }
 
 /// Every write capability that the conversations of this profile give for each
-/// mailbox: none for one that only revoked devices have.
-fn write_capabilities(s: &Session) -> Result<HashMap<Vec<u8>, Vec<Vec<u8>>>, CliError> {
+/// mailbox: none for one that only revoked devices have. Those of whoever is in
+/// a conversation go first, then those of a conversation that waits for an
+/// answer. Any other is used only if none of them works.
+fn write_capabilities(
+    config: &ProfileConfig,
+    s: &Session,
+) -> Result<HashMap<Vec<u8>, Vec<Vec<u8>>>, CliError> {
     let conversations = s.client.conversations();
     let conversations = conversations.map_err(storage_error("conversations"))?;
+    let known = capabilities_in(&conversations);
+    // Who is there now only matters if there is something to choose.
+    if known.values().all(|capabilities| capabilities.len() < 2) {
+        return Ok(known);
+    }
+    let mut present_first = conversations_now(config, s)?;
+    present_first.extend(conversations);
+    Ok(capabilities_in(&present_first))
+}
+
+fn capabilities_in(conversations: &[Conversation]) -> HashMap<Vec<u8>, Vec<Vec<u8>>> {
     let mut known: HashMap<_, Vec<_>> = HashMap::new();
-    for peer in conversations.into_iter().flat_map(|c| c.peers) {
-        if let (Some(mailbox), Some(capability)) = (peer.mailbox, peer.write_cap) {
-            let capabilities = known.entry(mailbox).or_default();
-            if !peer.revoked && !capabilities.contains(&capability) {
-                capabilities.push(capability);
+    for peer in conversations.iter().flat_map(|c| &c.peers) {
+        if let (Some(mailbox), Some(capability)) = (&peer.mailbox, &peer.write_cap) {
+            let capabilities = known.entry(mailbox.clone()).or_default();
+            if !peer.revoked && !capabilities.contains(capability) {
+                capabilities.push(capability.clone());
             }
         }
     }
-    Ok(known)
+    known
 }
 
 /// Whether the list this identity signed has the device that a route gives as
@@ -4730,8 +4761,56 @@ async fn publish_pending(
         count: outgoing.accepted,
         pending: false,
     });
-    outgoing.report(s)?;
+    outgoing.report(config, s)?;
     Ok(outgoing)
+}
+
+/// The members of a conversation whose routes this device has. The profile may
+/// have others: it keeps those of who left, for what they wrote.
+fn members_of(conversation: &Conversation, members: &[Vec<u8>]) -> Vec<Peer> {
+    let peers = conversation.peers.iter();
+    let peers = peers.filter(|peer| members.contains(&peer.device_id));
+    peers.cloned().collect()
+}
+
+/// The conversations of this profile, each with only its members of now. One
+/// that was declined, or that this device cannot use, is left with nobody.
+/// Those that wait for an answer go last.
+///
+/// It reads their state through a connection of its own. One that finds a
+/// damaged page reads nothing more, and the page may be of one conversation.
+fn conversations_now(config: &ProfileConfig, s: &Session) -> Result<Vec<Conversation>, CliError> {
+    let apart = || open_client(config).map(|client| client.mls_engine(s.device.mls_identity()));
+    let mut engine = apart()?;
+    let mut conversations = s
+        .client
+        .conversations()
+        .map_err(storage_error("conversations"))?;
+    for conversation in &mut conversations {
+        let mut members = Vec::new();
+        if !requests::declined(s, &conversation.group_id)? {
+            match load_usable(&engine, &conversation.group_id) {
+                Ok(group) => members = group.map_or(members, |group| roster_device_ids(&group)),
+                Err(_) => engine = apart()?,
+            }
+        }
+        conversation.peers = members_of(conversation, &members);
+    }
+    let pending = requests::pending(s)?;
+    conversations.sort_by_key(|conversation| pending.contains(&conversation.group_id));
+    Ok(conversations)
+}
+
+/// A conversation, if this device is in it and can use it.
+fn load_usable<C: MlsConfig>(
+    engine: &Engine<C>,
+    group: &[u8],
+) -> Result<Option<Group<C>>, CliError> {
+    match engine.load_group(group) {
+        Ok(group) => Ok(Some(group)),
+        Err(error) if receive::is_local(&error) => Err(storage_error("mls load")(error)),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Device ids currently holding a leaf in the group, from the MLS roster.
@@ -5003,14 +5082,16 @@ fn check_key_package_binding(
     Ok(())
 }
 
-/// The roster event: every member's route, this device's first.
+/// The roster event: every member's route, this device's first. One that this
+/// device would refuse is left out: the others may have the right one.
 fn roster_message<C: MlsConfig>(
     s: &Session,
     group: &mut Group<C>,
     peers: &[Peer],
 ) -> Result<Vec<u8>, CliError> {
     let mut routes = vec![own_route(s)?];
-    routes.extend(peers.iter().filter_map(route_of_peer));
+    let known = peers.iter().filter_map(route_of_peer);
+    routes.extend(known.filter(|route| parse_route(route).is_ok()));
     #[cfg(feature = "tamper")]
     routes.extend(tamper::roster_line()?);
     group
@@ -5251,6 +5332,28 @@ async fn add(
         .map_err(storage_error("mls load"))?;
     // On a device that is not the lowest active leaf, the policy
     // refuses this before anything is produced.
+    let members = roster_device_ids(&group);
+    let present = members_of(&conv, &members);
+    // Whoever does not get this change could read nothing that comes later, and
+    // the newcomer has to know whose every device is, to know who is revoked.
+    let routes = present.iter().filter_map(route_of_peer);
+    let routes: Vec<_> = routes
+        .filter_map(|route| parse_route(&route).ok())
+        .collect();
+    let without_route = members.iter().find(|device| {
+        **device != s.device.keys.device_id && routes.iter().all(|r| r.device_id != **device)
+    });
+    if let Some(device) = without_route {
+        let revoked = s.client.leaf_revoked(&conv.group_id, device);
+        let what = match revoked.map_err(storage_error("revocations"))? {
+            true => "is revoked and has to be taken out first",
+            false => "cannot be told of the change",
+        };
+        return Err(CliError::Domain(format!(
+            "nobody was added: there is no route of use for device {}, which {what}",
+            short_hex(device, 4)
+        )));
+    }
     let commit = group
         .commit_builder()
         .add_member(kp)
@@ -5261,8 +5364,8 @@ async fn add(
         .apply_pending_commit()
         .map_err(protocol_error("mls apply"))?;
     let new_peer = peer_from_route(&newcomer);
-    let mut all = conv.clone();
-    all.peers.push(new_peer.clone());
+    let mut all = conv;
+    all.peers = [&*present, std::slice::from_ref(&new_peer)].concat();
     let welcome = commit
         .welcome_messages
         .first()
@@ -5282,7 +5385,7 @@ async fn add(
         s.client
             .conversation_save(&all)
             .map_err(storage_error("conversation"))?;
-        enqueue_for_all(&s, &conv.peers, None, &commit_bytes)?;
+        enqueue_for_all(&s, &present, None, &commit_bytes)?;
         enqueue_for(&s, &new_peer, None, &welcome)?;
         enqueue_for_all(&s, &all.peers, None, &roster)?;
         Ok::<_, CliError>(())
@@ -5404,7 +5507,8 @@ fn queue_text(config: &ProfileConfig, text: &str, group: Option<&str>) -> Result
             Some(&own_sender(&s)),
         )?;
         let bytes = msg.to_bytes().map_err(protocol_error("mls encode"))?;
-        enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
+        let peers = members_of(&conv, &roster_device_ids(&group));
+        enqueue_for_all(&s, &peers, Some(&event_id), &bytes)
     })?;
     record_message(
         MessageReceipt {
@@ -5636,22 +5740,26 @@ fn handle_mls<C: MlsConfig>(
                         "roster" => {
                             let text = String::from_utf8_lossy(&ev.body);
                             let members = roster_device_ids(&group);
-                            let mut peers = Vec::new();
+                            // One route for each member. Own other devices are
+                            // peers; only this device itself is left out.
+                            // Nobody can say whose a device is before it is a
+                            // member, so the rest of its line is not read.
+                            let mut routes = BTreeMap::new();
                             for line in text.lines() {
-                                // One route this device cannot use does not
-                                // hide the others, or what comes after them.
-                                let Ok(r) = parse_route(line) else {
-                                    continue;
-                                };
-                                // Own other devices are peers; only this
-                                // device itself is left out. Nobody can say
-                                // whose a device is before it is a member.
-                                if r.device_id != s.device.keys.device_id
-                                    && members.contains(&r.device_id)
+                                let device = line.split(':').nth(3);
+                                let device = device.and_then(|id| hex::decode(id).ok());
+                                if let Some(id) = device
+                                    && id != s.device.keys.device_id
+                                    && members.contains(&id)
                                 {
-                                    peers.push(peer_from_route(&r));
+                                    routes.insert(id, line);
                                 }
                             }
+                            // One route this device cannot use does not hide
+                            // the others, or what comes after them.
+                            let routes = routes.into_values();
+                            let routes = routes.filter_map(|line| parse_route(line).ok());
+                            let peers: Vec<_> = routes.map(|r| peer_from_route(&r)).collect();
                             let n = peers.len();
                             s.client
                                 .conversation_save(&Conversation {
@@ -6075,13 +6183,8 @@ impl<C: MlsConfig> MailReceiver<'_, C> {
             .map_err(storage_error("inbox"))
     }
 
-    /// A conversation, if this device is in it and can use it.
     fn load(&self, group: &[u8]) -> Result<Option<Group<C>>, CliError> {
-        match self.engine.load_group(group) {
-            Ok(group) => Ok(Some(group)),
-            Err(error) if receive::is_local(&error) => Err(storage_error("mls load")(error)),
-            Err(_) => Ok(None),
-        }
+        load_usable(self.engine, group)
     }
 
     fn epoch(&self, group: &[u8]) -> Result<Option<u64>, CliError> {
@@ -6091,19 +6194,24 @@ impl<C: MlsConfig> MailReceiver<'_, C> {
         Ok(self.load(group)?.map(|group| group.current_epoch()))
     }
 
-    /// The devices of a conversation that this one has learned of after asking
-    /// for the lists.
+    /// The members of a conversation that this device has learned of after
+    /// asking for the lists.
     fn not_asked(&self, group: &[u8]) -> Result<Vec<Device>, CliError> {
         let conversation = self.s.client.conversation(group);
-        let Some(conversation) = conversation.map_err(storage_error("conversation"))? else {
+        let Some(mut conversation) = conversation.map_err(storage_error("conversation"))? else {
             return Ok(Vec::new());
         };
-        let devices = devices_of([conversation]);
-        let devices: Vec<_> = devices.filter(|d| !self.asked.contains(d)).collect();
-        if !devices.is_empty() && requests::declined(self.s, group)? {
+        conversation.peers.retain(|peer| {
+            let device = (peer.identity.clone(), peer.credential_hash.clone());
+            !self.asked.contains(&device)
+        });
+        if conversation.peers.is_empty() || requests::declined(self.s, group)? {
             return Ok(Vec::new());
         }
-        Ok(devices)
+        let members = self.load(group)?;
+        let members = members.map_or_else(Vec::new, |group| roster_device_ids(&group));
+        conversation.peers = members_of(&conversation, &members);
+        Ok(devices_of([conversation]).collect())
     }
 
     /// Whether this device has the newest lists of everybody in a conversation:
@@ -6429,7 +6537,7 @@ async fn exchange<C: MlsConfig>(
     // acceptable once this device has verified the manifest that
     // revoked it. Without the lists, such a change waits.
     let mut checked = HashSet::new();
-    let known = known_devices(s)?;
+    let known = known_devices(config, s)?;
     step(
         SyncStep::DeviceLists,
         refresh_manifests(s, &mut conn, &known, &mut checked).await,
@@ -6497,7 +6605,7 @@ async fn exchange<C: MlsConfig>(
         None => Ok(()),
     });
     step(SyncStep::Messages, sent)?;
-    outgoing.report(s)?;
+    outgoing.report(config, s)?;
     conn.close().await;
     downloaded.map(|()| left)
 }
@@ -6513,12 +6621,10 @@ fn devices_of(
     peers.map(|peer| (peer.identity, peer.credential_hash))
 }
 
-/// This device and those of its conversations.
-fn known_devices(s: &Session) -> Result<Vec<Device>, CliError> {
-    let conversations = s.client.conversations();
-    let conversations = conversations.map_err(storage_error("conversations"))?;
+/// This device and those that are in its conversations.
+fn known_devices(config: &ProfileConfig, s: &Session) -> Result<Vec<Device>, CliError> {
     let mut devices = vec![(s.identity_id.clone(), s.device.credential_hash.clone())];
-    devices.extend(devices_of(conversations));
+    devices.extend(devices_of(conversations_now(config, s)?));
     Ok(devices)
 }
 
@@ -6867,7 +6973,8 @@ async fn send_file(
             format!("{name} ({} bytes)", plaintext.len()).as_bytes(),
         )?;
         let bytes = msg.to_bytes().map_err(protocol_error("mls encode"))?;
-        enqueue_for_all(&s, &conv.peers, Some(&event_id), &bytes)
+        let peers = members_of(&conv, &roster_device_ids(&group));
+        enqueue_for_all(&s, &peers, Some(&event_id), &bytes)
     })?;
     record_message(
         MessageReceipt {
@@ -7473,7 +7580,13 @@ mod tests {
         let (peer_dir, _, peer) = enrolled_test_application("queue-peer", "ws://127.0.0.1:1");
         let config = ProfileConfig::unencrypted(&dir);
         let (s, engine) = session(&config).unwrap();
+        let peer_config = ProfileConfig::unencrypted(&peer_dir);
+        let (_, other) = session(&peer_config).unwrap();
         let mut group = engine.create_group().unwrap();
+        let commit = group.commit_builder();
+        let commit = commit.add_member(other.key_package().unwrap()).unwrap();
+        commit.build().unwrap();
+        group.apply_pending_commit().unwrap();
         group.write_to_storage().unwrap();
         let id = group.group_id().to_vec();
         let route = parse_route(&peer.own_route().unwrap()).unwrap();
@@ -7485,7 +7598,7 @@ mod tests {
             })
             .unwrap();
         drop(group);
-        drop(engine);
+        drop((engine, other));
         drop(s);
         assert!(app.queue_message("  ", &hex::encode(&id)).is_err());
         assert!(

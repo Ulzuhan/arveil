@@ -415,7 +415,8 @@ async fn upload(
         fresh.delivery.update_event(id, "sent-file", &[])?;
         fresh.delivery.attachment_state(id, "sent")?;
         let encoded = msg.to_bytes().map_err(protocol_error("mls encode"))?;
-        enqueue_for_all(&fresh, &conv.peers, Some(id), &encoded)
+        let peers = members_of(&conv, &roster_device_ids(&group));
+        enqueue_for_all(&fresh, &peers, Some(id), &encoded)
     })?;
     record_message(
         MessageReceipt {
