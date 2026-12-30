@@ -37,7 +37,8 @@ const KEPT_CHANGES: usize = 64;
 /// to open it again to know, and few are expected. Less would refuse changes
 /// that are kept.
 const MAX_OPENED: usize = KEPT_CHANGES;
-/// How often one sync tries the same envelope. The next one starts again.
+/// How often one sync tries the same envelope, and once more each time that it
+/// reads the mailbox again. The next one starts again.
 const MAX_TRIES: u8 = 16;
 
 /// Why an envelope is of no use, now or later.
@@ -404,6 +405,26 @@ impl Held {
         let place = self.entries.keys().find(|(_, id)| id == delivery_id)?;
         let place = place.clone();
         self.entries.remove(&place)
+    }
+
+    /// Let what waits be tried once more, however often it was, if it was not
+    /// tried yet with everything that this device knows: with `new_lists`, which
+    /// came in no envelope, or with what did when it had no tries left. Returns
+    /// whether anything is, or is still to be asked about: a change that counts
+    /// in one conversation can bring a list after another one was judged.
+    pub fn try_again(&mut self, new_lists: bool) -> bool {
+        if new_lists {
+            self.moves.last += 1;
+            self.moves.lists = self.moves.last;
+        }
+        let mut any = !self.to_ask().is_empty();
+        for entry in self.entries.values_mut() {
+            if self.moves.free(entry) {
+                entry.tries = entry.tries.min(MAX_TRIES - 1);
+                any = true;
+            }
+        }
+        any
     }
 
     /// Whether a change by a revoked device waits for a conversation.

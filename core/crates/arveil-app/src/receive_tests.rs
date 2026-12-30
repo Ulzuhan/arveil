@@ -739,6 +739,36 @@ fn a_change_keeps_its_tries_for_the_list_that_explains_it() {
     assert_eq!((groups.tries[&id(1)], held.len()), (3, 0));
 }
 
+#[test]
+fn what_waits_is_tried_once_more_with_what_it_was_not_tried_with() {
+    let mut groups = known(1);
+    let mut held = Held::default();
+    let page = vec![
+        groups.send(1, 1, ChangeOfSuccessor(2)),
+        groups.send(2, 1, Text(2)),
+    ];
+    run(&mut groups, &mut held, page);
+    assert!(!held.try_again(false));
+    // The relay gives a list, which came in no envelope.
+    assert!(held.try_again(true));
+    run(&mut groups, &mut held, Vec::new());
+    assert_eq!((groups.tries[&id(1)], held.len()), (2, 2));
+    assert!(!held.try_again(false));
+
+    // What came in the mailbox used up its tries before the list that helps.
+    let last = 3 + u64::from(MAX_TRIES);
+    let mut page: Vec<_> = (3..last).map(|seq| groups.send(seq, 1, Route)).collect();
+    page.push(groups.send(last, 1, List));
+    run(&mut groups, &mut held, page);
+    let tries = usize::from(MAX_TRIES);
+    assert_eq!((groups.tries[&id(1)], held.len()), (tries, 2));
+    assert!(held.try_again(false));
+    run(&mut groups, &mut held, Vec::new());
+    assert_eq!((groups.tries[&id(1)], held.len()), (tries + 1, 0));
+    assert_eq!(groups.history[last as usize - 2..], ids([1, 2]));
+    assert!(!held.try_again(true));
+}
+
 const CONTEXT: MlsContext = MlsContext {
     message_epoch: Some(4),
     group_epoch: 4,

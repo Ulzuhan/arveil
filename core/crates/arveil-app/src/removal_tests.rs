@@ -320,6 +320,365 @@ fn what_a_revoked_device_changed_before_goes_before_its_removal() {
     }
 }
 
+/// The contact starts a conversation with a new device, and may then change it
+/// a page later. The relay has the list `before`, and the newest one of the
+/// contact once `when` says so of a request, together with what `also` does.
+fn a_new_device_comes_with_a_list(
+    f: &Fixture,
+    relay: &Relay,
+    before: Vec<u8>,
+    changes: bool,
+    mut when: impl FnMut(&Payload) -> bool + Send + 'static,
+    also: impl FnOnce() + Send + 'static,
+) {
+    let me = open_client(&f.config).unwrap();
+    let tablet = device_of(&f.contact);
+    let newest = f.contact.latest_manifest().unwrap().unwrap();
+    relay.probe.manifests.lock().unwrap().push(before);
+    let (other, invitation) = invites(&tablet, &[&me, &f.contact]);
+    f.deliver(relay, &invitation);
+    let whole = routes(&[&tablet, &f.contact]);
+    f.deliver(relay, &writes(&tablet, &other, "roster", &whole));
+    if changes {
+        for text in written(&f.contact, &f.group, PAGE.into()) {
+            f.deliver(relay, &text);
+        }
+        let (_, change, _) = adds(&tablet, Some(&other), package(&somebody()));
+        f.deliver(relay, &change);
+    }
+    let probe = relay.probe.clone();
+    let mut then = Some(also);
+    relay.refuses(move |request| {
+        if then.is_some() && when(request) {
+            probe.manifests.lock().unwrap().push(newest.clone());
+            then.take().unwrap()();
+        }
+        None
+    });
+}
+
+fn reads(request: &Payload) -> bool {
+    matches!(request, Payload::EnvelopeFetch { .. })
+}
+
+/// Whether a request asks for the list of somebody after reading.
+fn asks_after_reading(who: &Client) -> impl FnMut(&Payload) -> bool + Send + 'static {
+    let who = who.identity_id().unwrap().unwrap();
+    let mut read = false;
+    move |request| {
+        read |= reads(request);
+        read && matches!(request, Payload::ManifestGet { identity_id } if *identity_id == who)
+    }
+}
+
+#[test]
+fn a_list_that_comes_while_the_mailbox_is_read_says_again_which_changes_count() {
+    // It comes for a change of another conversation, or once all is read.
+    for changes in [true, false] {
+        let relay = Relay::new();
+        let f = Fixture::new(&relay);
+        let me = open_client(&f.config).unwrap();
+        let laptop = another_device(&f);
+        let another = somebody();
+        let group = starts(&f, &relay, &f.linked, &[&laptop, &me, &another]);
+        let (_, change, _) = adds(&f.linked, Some(&group), package(&somebody()));
+        follows(&another, &group, &change);
+        f.deliver(&relay, &change);
+        let after = writes(&another, &group, "text", b"after the change");
+        f.deliver(&relay, &after);
+        f.linked_is_revoked_elsewhere(&relay);
+        // The laptop is the next one, and has said nothing.
+        f.sync(&relay);
+        assert_eq!((epoch_of(&me, &group), waiting(&relay)), (1, 2));
+
+        let before = f.contact.latest_manifest().unwrap().unwrap();
+        f.contact.device_revoke(&id_of(&laptop)).unwrap();
+        a_new_device_comes_with_a_list(&f, &relay, before, changes, reads, || {});
+        let result = f.sync(&relay);
+        let left = (refused(&result), waiting(&relay));
+        assert_eq!(left, (0, 0), "changes: {changes}");
+        assert!(f.texts().contains(&"after the change".into()));
+        assert_eq!(epoch_of(&me, &group), 3);
+        let there = members(&me, &group);
+        let gone = [&f.linked, &laptop].map(|who| !there.contains(&id_of(who)));
+        assert_eq!(gone, [true; 2], "changes: {changes}");
+    }
+}
+
+#[test]
+fn a_change_that_waited_for_a_list_counts_if_its_device_is_in_it_too() {
+    for changes in [true, false] {
+        let relay = Relay::new();
+        let f = Fixture::new(&relay);
+        let me = open_client(&f.config).unwrap();
+        let [laptop, tablet] = [(); 2].map(|()| another_device(&f));
+        let another = somebody();
+        let all = [&laptop, &tablet, &me, &f.linked, &another];
+        let group = starts(&f, &relay, &laptop, &all[1..]);
+        f.linked_is_revoked_elsewhere(&relay);
+        // The tablet takes out both revoked devices. This one does not know yet
+        // that the laptop is.
+        let before = f.contact.latest_manifest().unwrap().unwrap();
+        f.contact.device_revoke(&id_of(&laptop)).unwrap();
+        let theirs = f.contact.latest_manifest().unwrap().unwrap();
+        let mine = me.latest_manifest().unwrap().unwrap();
+        for who in [&tablet, &another] {
+            meets(who, &group, &all);
+            let me = me.identity_id().unwrap().unwrap();
+            who.peer_manifest_accept(&me, &mine).unwrap();
+        }
+        tablet.manifest_accept_own(&theirs).unwrap();
+        let contact = f.contact.identity_id().unwrap().unwrap();
+        another.peer_manifest_accept(&contact, &theirs).unwrap();
+        let change = removes(&tablet, &group, &[0, 3]);
+        follows(&another, &group, &change);
+        f.deliver(&relay, &change);
+        let after = writes(&another, &group, "text", b"after the change");
+        f.deliver(&relay, &after);
+        f.contact.device_revoke(&id_of(&tablet)).unwrap();
+        a_new_device_comes_with_a_list(&f, &relay, before, changes, reads, || {});
+        let result = f.sync(&relay);
+        let left = (refused(&result), waiting(&relay));
+        assert_eq!(left, (0, 0), "changes: {changes}");
+        assert!(f.texts().contains(&"after the change".into()));
+        assert_eq!(epoch_of(&me, &group), 2);
+        assert!(!members(&me, &group).contains(&id_of(&laptop)));
+    }
+}
+
+#[test]
+fn a_change_is_judged_with_the_last_lists_however_often_it_was_tried() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let laptop = another_device(&f);
+    let another = somebody();
+    let group = starts(&f, &relay, &f.linked, &[&laptop, &me, &another]);
+    let (_, change, _) = adds(&f.linked, Some(&group), package(&somebody()));
+    follows(&another, &group, &change);
+    f.deliver(&relay, &change);
+    let after = writes(&another, &group, "text", b"after the change");
+    f.deliver(&relay, &after);
+    f.linked_is_revoked_elsewhere(&relay);
+    let before = f.contact.latest_manifest().unwrap().unwrap();
+    relay.probe.manifests.lock().unwrap().push(before);
+    // Every one of these can say something new about that change.
+    let route = route_of(&f.contact);
+    for _ in 0..PAGE {
+        f.contact_sends(&relay, "roster", route.as_bytes());
+    }
+    let (list, _) = f.contact.device_revoke(&id_of(&laptop)).unwrap();
+    f.contact_sends(&relay, "manifest", &list);
+    let result = f.sync(&relay);
+    assert_eq!((refused(&result), waiting(&relay)), (0, 0));
+    assert_eq!(f.texts(), ["after the change"]);
+    assert_eq!(epoch_of(&me, &group), 3);
+}
+
+#[test]
+fn what_arrives_before_the_last_lists_goes_before_a_removal() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let laptop = another_device(&f);
+    let another = somebody();
+    let group = starts(&f, &relay, &laptop, &[&f.linked, &me, &another]);
+    f.linked_is_revoked_elsewhere(&relay);
+    f.sync(&relay);
+    assert_eq!(epoch_of(&me, &group), 1);
+
+    // The laptop is the next one. It changes the conversation, and is revoked,
+    // when this device has read its mailbox and asks for the last lists.
+    let (_, change, _) = adds(&laptop, Some(&group), package(&somebody()));
+    follows(&another, &group, &change);
+    let after = writes(&another, &group, "text", b"after the change");
+    let late = [change, after].map(|message| f.sealed(&message));
+    let before = f.contact.latest_manifest().unwrap().unwrap();
+    f.contact.device_revoke(&id_of(&laptop)).unwrap();
+    let probe = relay.probe.clone();
+    let when = asks_after_reading(&f.contact);
+    a_new_device_comes_with_a_list(&f, &relay, before, false, when, move || {
+        for (id, sealed) in late {
+            probe.enqueue(&MINE, id, sealed);
+        }
+    });
+    let result = f.sync(&relay);
+    assert_eq!((refused(&result), waiting(&relay)), (0, 0));
+    assert_eq!(f.texts(), ["after the change"]);
+    assert_eq!(epoch_of(&me, &group), 3);
+    let there = members(&me, &group);
+    let gone = [&f.linked, &laptop].map(|who| !there.contains(&id_of(who)));
+    assert_eq!(gone, [true; 2]);
+}
+
+#[test]
+fn a_list_behind_a_change_that_counts_says_again_which_ones_count_elsewhere() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let phone = another_device(&f);
+    let bea = somebody();
+    let laptop = device_of(&bea);
+    let all = [&phone, &laptop, &me, &bea];
+    let mut groups = [(); 2].map(|()| starts(&f, &relay, &f.linked, &all));
+    // They are judged in this order.
+    groups.sort();
+    let [first, second] = &groups;
+    for group in &groups {
+        let (_, change, _) = adds(&f.linked, Some(group), package(&somebody()));
+        follows(&laptop, group, &change);
+        follows(&bea, group, &change);
+        f.deliver(&relay, &change);
+    }
+    f.deliver(&relay, &writes(&bea, first, "text", b"after the change"));
+    f.deliver(&relay, &writes(&laptop, second, "text", b"after this one"));
+    f.linked_is_revoked_elsewhere(&relay);
+    // The phone is the next one in both, and has said nothing.
+    f.sync(&relay);
+    let epochs = || [first, second].map(|group| epoch_of(&me, group));
+    assert_eq!((epochs(), waiting(&relay)), ([1, 1], 4));
+
+    // Both are revoked while this device reads. Without the phone, the laptop
+    // is the next one. What it wrote in the second conversation makes the
+    // change count there, and only after that change does Bea say that the
+    // laptop is revoked: then this device is the next one in the first.
+    let before = f.contact.latest_manifest().unwrap().unwrap();
+    f.contact.device_revoke(&id_of(&phone)).unwrap();
+    let (list, _) = bea.device_revoke(&id_of(&laptop)).unwrap();
+    let (id, sealed) = f.sealed(&writes(&bea, second, "manifest", &list));
+    let probe = relay.probe.clone();
+    a_new_device_comes_with_a_list(&f, &relay, before, false, reads, move || {
+        probe.enqueue(&MINE, id, sealed);
+    });
+    let result = f.sync(&relay);
+    assert_eq!((refused(&result), waiting(&relay)), (0, 0));
+    assert_eq!(epochs(), [3, 3]);
+    let mut texts = f.texts();
+    texts.sort();
+    assert_eq!(texts, ["after the change", "after this one"]);
+}
+
+#[test]
+fn a_removal_by_hand_uses_the_lists_that_were_there_when_it_read() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let [phone, tablet, laptop] = [(); 3].map(|()| another_device(&f));
+    let another = somebody();
+    let all = [&phone, &tablet, &laptop, &me, &another];
+    let group = starts(&f, &relay, &phone, &all[1..]);
+    revokes(&f, &relay, &phone);
+    revokes(&f, &relay, &tablet);
+    f.sync(&relay);
+    // The laptop is the next one. It takes them out, and is revoked, when this
+    // device has read its mailbox.
+    let theirs = f.contact.latest_manifest().unwrap().unwrap();
+    for who in [&laptop, &another] {
+        meets(who, &group, &all);
+    }
+    laptop.manifest_accept_own(&theirs).unwrap();
+    let contact = f.contact.identity_id().unwrap().unwrap();
+    another.peer_manifest_accept(&contact, &theirs).unwrap();
+    let change = removes(&laptop, &group, &[0, 1]);
+    follows(&another, &group, &change);
+    let after = writes(&another, &group, "text", b"after the change");
+    let late = [change, after].map(|message| f.sealed(&message));
+    let (list, _) = f.contact.device_revoke(&id_of(&laptop)).unwrap();
+    let probe = relay.probe.clone();
+    let mut arrives = Some(move || {
+        probe.manifests.lock().unwrap().push(list);
+        for (id, sealed) in late {
+            probe.enqueue(&MINE, id, sealed);
+        }
+    });
+    let mut read = false;
+    relay.refuses(move |request| {
+        read |= reads(request);
+        // The sync is over: it goes to the relay only to send the removal.
+        if read
+            && !reads(request)
+            && let Some(arrives) = arrives.take()
+        {
+            arrives();
+        }
+        None
+    });
+    let first = f.takes_out(&relay, &group, &id_of(&phone));
+    assert!(first.is_err(), "{first:?}");
+    assert_eq!(epoch_of(&me, &group), 1);
+    f.takes_out(&relay, &group, &id_of(&phone)).unwrap();
+    assert_eq!(f.texts(), ["after the change"]);
+    assert_eq!((epoch_of(&me, &group), waiting(&relay)), (2, 0));
+    f.takes_out(&relay, &group, &id_of(&laptop)).unwrap();
+    assert_eq!(members(&me, &group), [id_of(&me), id_of(&another)]);
+}
+
+#[test]
+fn a_list_that_is_first_asked_for_in_a_sync_counts_for_its_removals() {
+    // For a change, or once all is read.
+    for changes in [true, false] {
+        let relay = Relay::new();
+        let f = Fixture::new(&relay);
+        let me = open_client(&f.config).unwrap();
+        f.linked_is_revoked_elsewhere(&relay);
+        // Somebody new started a conversation with a device that they lost.
+        let friend = somebody();
+        let lost = device_of(&friend);
+        let (group, invitation) = invites(&lost, &[&f.linked, &me, &friend]);
+        joins(&friend, &invitation);
+        f.deliver(&relay, &invitation);
+        let whole = routes(&[&lost, &f.linked, &friend]);
+        f.deliver(&relay, &writes(&lost, &group, "roster", &whole));
+        if changes {
+            let (_, change, _) = adds(&lost, Some(&group), package(&somebody()));
+            follows(&friend, &group, &change);
+            f.deliver(&relay, &change);
+            let after = writes(&friend, &group, "text", b"after the change");
+            f.deliver(&relay, &after);
+        }
+        let (list, _) = friend.device_revoke(&id_of(&lost)).unwrap();
+        relay.probe.manifests.lock().unwrap().push(list);
+        let result = f.sync(&relay);
+        assert!(skipped(&result).is_empty(), "changes: {changes}");
+        let there = members(&me, &group);
+        let gone = [&lost, &f.linked].map(|who| !there.contains(&id_of(who)));
+        assert_eq!(gone, [true; 2], "changes: {changes}");
+    }
+}
+
+#[test]
+fn a_list_that_is_first_asked_for_in_a_sync_and_is_refused_takes_out_nobody() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    f.linked_is_revoked_elsewhere(&relay);
+    // Somebody new started a conversation with a device that they lost, and
+    // says so there, but the relay does not give their list.
+    let friend = somebody();
+    let lost = device_of(&friend);
+    let (group, invitation) = invites(&lost, &[&f.linked, &me, &friend]);
+    joins(&friend, &invitation);
+    f.deliver(&relay, &invitation);
+    let whole = routes(&[&lost, &f.linked, &friend]);
+    f.deliver(&relay, &writes(&lost, &group, "roster", &whole));
+    let (list, _) = friend.device_revoke(&id_of(&lost)).unwrap();
+    f.deliver(&relay, &writes(&friend, &group, "manifest", &list));
+    refuses_the_list_of(&relay, &friend, 500);
+    let result = f.sync(&relay);
+    assert!(me.leaf_revoked(&group, &id_of(&lost)).unwrap());
+    let mut steps = result.changes.iter().filter_map(|change| match change {
+        StateChange::SyncStepFailed { step, .. } => Some(step),
+        _ => None,
+    });
+    assert_eq!(steps.next(), Some(&SyncStep::DeviceLists));
+    assert_eq!(steps.next(), None);
+    assert_eq!(skipped(&result), [&*group]);
+    assert_eq!(epoch_of(&me, &group), 1);
+    relay.refuses_nothing();
+    f.sync(&relay);
+    assert_eq!(members(&me, &group), [id_of(&me), id_of(&friend)]);
+}
+
 #[test]
 fn a_declined_conversation_stays_as_it_is() {
     let relay = Relay::new();
@@ -1049,17 +1408,27 @@ fn a_change_that_cannot_be_judged_stops_a_removal_by_hand_only_there() {
 
 #[test]
 fn a_list_that_cannot_be_checked_does_not_matter_by_hand_if_no_change_waits() {
-    let relay = Relay::new();
-    let f = Fixture::new(&relay);
-    let me = open_client(&f.config).unwrap();
-    let laptop = another_device(&f);
-    let other = somebody();
-    let group = starts(&f, &relay, &laptop, &[&me, &f.contact, &other]);
-    revokes(&f, &relay, &laptop);
-    refuses_the_list_of(&relay, &other, 500);
-    f.takes_out(&relay, &group, &id_of(&laptop)).unwrap();
-    let expected = [id_of(&me), id_of(&f.contact), id_of(&other)];
-    assert_eq!(members(&me, &group), expected);
+    // Not even that of whoever has the device.
+    for (theirs, declined) in [(false, false), (true, false), (true, true)] {
+        let relay = Relay::new();
+        let f = Fixture::new(&relay);
+        let me = open_client(&f.config).unwrap();
+        let laptop = another_device(&f);
+        let other = somebody();
+        let group = starts(&f, &relay, &laptop, &[&me, &f.contact, &other]);
+        revokes(&f, &relay, &laptop);
+        if theirs {
+            f.sync(&relay);
+        }
+        if declined {
+            f.app.answer_request(&group, false).unwrap();
+        }
+        let whose = if theirs { &f.contact } else { &other };
+        refuses_the_list_of(&relay, whose, 500);
+        f.takes_out(&relay, &group, &id_of(&laptop)).unwrap();
+        let expected = [id_of(&me), id_of(&f.contact), id_of(&other)];
+        assert_eq!(members(&me, &group), expected, "{theirs} {declined}");
+    }
 }
 
 #[test]
@@ -1171,6 +1540,132 @@ fn an_identity_whose_list_cannot_be_checked_leaves_only_its_own_devices() {
     assert!(skipped(&f.revoke_linked(&relay)).is_empty());
     let expected = [id_of(&me), id_of(&laptop), id_of(&f.contact)];
     assert_eq!(members(&me, &group), expected);
+}
+
+#[test]
+fn a_list_that_is_refused_the_second_time_still_revokes() {
+    for changes in [true, false] {
+        let relay = Relay::new();
+        let f = Fixture::new(&relay);
+        let me = open_client(&f.config).unwrap();
+        let group = starts(&f, &relay, &f.linked, &[&me, &f.contact]);
+        // A new device of this person starts a conversation.
+        let tablet = device_of(&me);
+        f.linked_is_revoked_elsewhere(&relay);
+        let (other, invitation) = invites(&tablet, &[&me]);
+        f.deliver(&relay, &invitation);
+        let route = routes(&[&tablet]);
+        f.deliver(&relay, &writes(&tablet, &other, "roster", &route));
+        if changes {
+            let (_, change, _) = adds(&tablet, Some(&other), package(&somebody()));
+            f.deliver(&relay, &change);
+        }
+        let mut asks = asks_after_reading(&me);
+        let refused = Arc::new(AtomicUsize::new(0));
+        let count = refused.clone();
+        relay.refuses(move |request| {
+            let asks = asks(request);
+            count.fetch_add(asks.into(), Ordering::SeqCst);
+            asks.then_some(500)
+        });
+        let result = f.sync(&relay);
+        assert_eq!(refused.load(Ordering::SeqCst), 1, "changes: {changes}");
+        assert!(skipped(&result).is_empty(), "changes: {changes}");
+        assert_eq!(members(&me, &group), [id_of(&me), id_of(&f.contact)]);
+    }
+}
+
+#[test]
+fn a_removal_by_hand_asks_for_the_lists_of_a_declined_conversation() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    // Somebody else and the contact lost the two devices before this one.
+    let friend = somebody();
+    let lost = device_of(&friend);
+    let laptop = another_device(&f);
+    let group = starts(&f, &relay, &lost, &[&laptop, &me, &friend]);
+    revokes(&f, &relay, &laptop);
+    let (list, _) = friend.device_revoke(&id_of(&lost)).unwrap();
+    relay.probe.manifests.lock().unwrap().push(list);
+    f.sync(&relay);
+    f.app.answer_request(&group, false).unwrap();
+    // The rest wait for this device, which is the next one there.
+    f.takes_out(&relay, &group, &id_of(&laptop)).unwrap();
+    assert_eq!(members(&me, &group), [id_of(&me), id_of(&friend)]);
+}
+
+#[test]
+fn a_removal_by_hand_learns_of_the_other_devices_of_whoever_it_names() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    // Known from this conversation alone, which no sync asks about.
+    let (owner, friend) = (somebody(), somebody());
+    let (laptop, tablet) = (device_of(&owner), device_of(&owner));
+    let group = starts(&f, &relay, &laptop, &[&tablet, &me, &friend]);
+    let theirs = owner.identity_id().unwrap().unwrap();
+    let (list, _) = owner.device_revoke(&id_of(&laptop)).unwrap();
+    me.peer_manifest_accept(&theirs, &list).unwrap();
+    f.app.answer_request(&group, false).unwrap();
+    // Only the relay knows of the second one, which is also before this one.
+    let (list, _) = owner.device_revoke(&id_of(&tablet)).unwrap();
+    relay.probe.manifests.lock().unwrap().push(list);
+    f.takes_out(&relay, &group, &id_of(&laptop)).unwrap();
+    assert_eq!(members(&me, &group), [id_of(&me), id_of(&friend)]);
+}
+
+#[test]
+fn a_removal_by_hand_in_a_declined_conversation_does_not_need_every_list() {
+    // Without an answer it goes on, but not if the relay does not know this device.
+    for (code, goes_on) in [(500, true), (401, false)] {
+        let relay = Relay::new();
+        let f = Fixture::new(&relay);
+        let me = open_client(&f.config).unwrap();
+        // Somebody else lost a device that comes after this one.
+        let friend = somebody();
+        let lost = device_of(&friend);
+        let laptop = another_device(&f);
+        let group = starts(&f, &relay, &laptop, &[&me, &lost, &friend]);
+        revokes(&f, &relay, &laptop);
+        let (list, _) = friend.device_revoke(&id_of(&lost)).unwrap();
+        relay.probe.manifests.lock().unwrap().push(list);
+        f.sync(&relay);
+        f.app.answer_request(&group, false).unwrap();
+        refuses_the_list_of(&relay, &friend, code);
+        let removed = f.takes_out(&relay, &group, &id_of(&laptop));
+        assert_eq!(removed.is_ok(), goes_on, "{code}: {removed:?}");
+        let there = [&laptop, &me, &lost, &friend].map(id_of);
+        let left = &there[usize::from(goes_on)..];
+        assert_eq!(members(&me, &group), left, "{code}");
+    }
+}
+
+#[test]
+fn a_removal_by_hand_keeps_the_lists_that_its_sync_checked() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    // Somebody else and the contact lost the two devices before this one.
+    let friend = somebody();
+    let lost = device_of(&friend);
+    let laptop = another_device(&f);
+    let group = starts(&f, &relay, &lost, &[&laptop, &me, &friend]);
+    revokes(&f, &relay, &laptop);
+    let (list, _) = friend.device_revoke(&id_of(&lost)).unwrap();
+    relay.probe.manifests.lock().unwrap().push(list);
+    f.sync(&relay);
+    assert_eq!(epoch_of(&me, &group), 1);
+    // A new device of that person makes this one ask again, without an answer.
+    let tablet = device_of(&friend);
+    let (other, invitation) = invites(&tablet, &[&me]);
+    f.deliver(&relay, &invitation);
+    let route = routes(&[&tablet]);
+    f.deliver(&relay, &writes(&tablet, &other, "roster", &route));
+    let mut asks = asks_after_reading(&friend);
+    relay.refuses(move |request| asks(request).then_some(500));
+    f.takes_out(&relay, &group, &id_of(&laptop)).unwrap();
+    assert_eq!(members(&me, &group), [id_of(&me), id_of(&friend)]);
 }
 
 #[test]

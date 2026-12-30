@@ -106,6 +106,16 @@ impl Fixture {
         self.deliver_as(relay, random_delivery_id().unwrap(), message);
     }
 
+    /// A message for this profile that the relay does not have yet.
+    fn sealed(&self, message: &[u8]) -> (Vec<u8>, envelope::Sealed) {
+        let device = open_client(&self.config).unwrap().device();
+        let key = device.unwrap().unwrap().keys.envelope_hpke.public;
+        let id = random_delivery_id().unwrap();
+        let context = EnvelopeContext::new(&[7; 32], &MINE, &id);
+        let sealed = envelope::seal(&key, &context, KIND_MLS, message).unwrap();
+        (id.to_vec(), sealed)
+    }
+
     /// The contact starts another conversation with this profile, which
     /// joins it in the next sync.
     fn contact_starts(&self, relay: &Relay) -> Vec<u8> {
@@ -950,6 +960,100 @@ fn a_conversation_that_waits_for_an_answer_goes_after_the_others() {
     let mut expected = vec![id_of(&f.contact), id_of(&other)];
     expected.sort();
     assert_eq!(named, expected);
+}
+
+#[test]
+fn a_sync_knows_which_devices_of_those_it_meets_were_revoked() {
+    for declined in [false, true] {
+        let relay = Relay::new();
+        let f = Fixture::new(&relay);
+        let me = open_client(&f.config).unwrap();
+        let phone = somebody();
+        let laptop = device_of(&phone);
+        if declined {
+            let first = starts(&f, &relay, &phone, &[&me, &laptop]);
+            f.app.answer_request(&first, false).unwrap();
+        }
+        let (group, invitation) = invites(&laptop, &[&me, &phone]);
+        let routes = [&laptop, &phone].map(route_of).join("\n");
+        f.deliver(&relay, &invitation);
+        f.deliver(
+            &relay,
+            &writes(&laptop, &group, "roster", routes.as_bytes()),
+        );
+        let (list, _) = phone.device_revoke(&id_of(&laptop)).unwrap();
+        relay.probe.manifests.lock().unwrap().push(list);
+        f.sync(&relay);
+        let revoked = |who| me.leaf_revoked(&group, &id_of(who)).unwrap();
+        assert_eq!(
+            (revoked(&laptop), revoked(&phone)),
+            (true, false),
+            "declined: {declined}"
+        );
+    }
+}
+
+#[test]
+fn a_sync_does_not_read_again_without_end() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    // Every time that this device asks about whoever it has met, somebody else
+    // starts a conversation with it.
+    let count = MAX_AGAIN + 3;
+    let mut started: Vec<_> = (0..count)
+        .map(|_| {
+            let who = somebody();
+            let (group, invitation) = invites(&who, &[&me]);
+            let roster = writes(&who, &group, "roster", route_of(&who).as_bytes());
+            [invitation, roster].map(|message| f.sealed(&message))
+        })
+        .collect();
+    let probe = relay.probe.clone();
+    let mut start = move || {
+        for (id, sealed) in started.pop().into_iter().flatten() {
+            probe.enqueue(&MINE, id, sealed);
+        }
+    };
+    start();
+    let mut read = false;
+    relay.refuses(move |request| {
+        read |= matches!(request, Payload::EnvelopeFetch { .. });
+        if read && matches!(request, Payload::ManifestGet { .. }) {
+            start();
+        }
+        None
+    });
+    let (_, _, _, more) = totals(f.sync(&relay));
+    assert!(more);
+    let conversations = || me.conversations().unwrap().len();
+    assert_eq!(conversations(), 1 + MAX_AGAIN + 1);
+    // The next one goes on from there.
+    let (_, _, _, more) = totals(f.sync(&relay));
+    assert_eq!((conversations(), more), (1 + count, false));
+}
+
+#[test]
+fn a_sync_that_ends_after_reading_does_not_hide_a_revocation() {
+    let relay = Relay::new();
+    let f = Fixture::new(&relay);
+    let me = open_client(&f.config).unwrap();
+    let phone = somebody();
+    let (group, invitation) = invites(&phone, &[&me]);
+    f.deliver(&relay, &invitation);
+    f.deliver(
+        &relay,
+        &writes(&phone, &group, "roster", route_of(&phone).as_bytes()),
+    );
+    me.device_revoke(&f.target).unwrap();
+    let theirs = phone.identity_id().unwrap().unwrap();
+    relay.refuses(move |request| match request {
+        Payload::ManifestGet { identity_id } => (*identity_id == theirs).then_some(401),
+        _ => None,
+    });
+    let stopped = f.app.sync(&relay.bootstrap()).unwrap_err();
+    let mut changes = stopped.partial_result().changes.iter();
+    assert!(changes.any(|change| matches!(change, StateChange::ConversationManifestSent { .. })));
 }
 
 /// Another device of the contact, which this profile knows of.
